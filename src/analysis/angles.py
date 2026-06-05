@@ -346,3 +346,48 @@ def cross_body_adduction_2d(
     if np.linalg.norm(to_opp) < 1e-6 or np.linalg.norm(to_elbow) < 1e-6:
         return float("nan")
     return angle_between_3_points(kps_2d[opp_sh], vertex, kps_2d[active_el])
+
+
+def elbow_extension_2d(
+    kps_2d: np.ndarray,
+    scores: np.ndarray | None = None,
+    side: str = "auto",
+    score_threshold: float = 0.3,
+) -> float:
+    """Elbow angle in degrees: angle_between_3_points(shoulder, elbow, wrist).
+
+    ~180 deg = arm fully extended (straight); smaller = bent. `side="auto"` picks
+    the arm whose shoulder+elbow+wrist have the higher minimum confidence. NaN if
+    no usable side or the chosen joints are coincident.
+    """
+    candidates: list[tuple[int, int, int]] = []
+    if side in ("left", "auto"):
+        candidates.append((L_SHOULDER, L_ELBOW, L_WRIST))
+    if side in ("right", "auto"):
+        candidates.append((R_SHOULDER, R_ELBOW, R_WRIST))
+    if not candidates:
+        raise ValueError(f"side must be 'left', 'right', or 'auto', got {side!r}")
+
+    usable: list[tuple[tuple[int, int, int], float]] = []
+    for sh_i, el_i, wr_i in candidates:
+        if scores is not None and (
+            scores[sh_i] < score_threshold
+            or scores[el_i] < score_threshold
+            or scores[wr_i] < score_threshold
+        ):
+            continue
+        s = (
+            float(min(scores[sh_i], scores[el_i], scores[wr_i]))
+            if scores is not None
+            else 1.0
+        )
+        usable.append(((sh_i, el_i, wr_i), s))
+    if not usable:
+        return float("nan")
+    (sh_i, el_i, wr_i), _ = max(usable, key=lambda t: t[1])
+    if (
+        np.linalg.norm(kps_2d[sh_i] - kps_2d[el_i]) < 1e-6
+        or np.linalg.norm(kps_2d[wr_i] - kps_2d[el_i]) < 1e-6
+    ):
+        return float("nan")
+    return angle_between_3_points(kps_2d[sh_i], kps_2d[el_i], kps_2d[wr_i])

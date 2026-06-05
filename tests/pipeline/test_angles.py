@@ -5,6 +5,7 @@ from analysis.angles import (
     angle_between_3_points,
     craniovertebral_angle_2d,
     cross_body_adduction_2d,
+    elbow_extension_2d,
     forward_head_offset_normalized_2d,
     head_lateral_tilt_2d,
     knee_angles,
@@ -422,3 +423,29 @@ def test_cross_body_adduction_nan_when_elbow_low_confidence():
     kps, scores = _arm_kps((100.0, 200.0), (200.0, 200.0), (180.0, 200.0))
     scores[7] = 0.05  # L_elbow below threshold
     assert math.isnan(cross_body_adduction_2d(kps, scores, side="left"))
+
+
+def _one_arm_kps(sh, el, wr, side="left"):
+    kps = np.zeros((17, 2), dtype=np.float32)
+    if side == "left":
+        kps[5], kps[7], kps[9] = sh, el, wr   # L_shoulder, L_elbow, L_wrist
+    else:
+        kps[6], kps[8], kps[10] = sh, el, wr  # R_shoulder, R_elbow, R_wrist
+    scores = np.ones(17, dtype=np.float32)
+    return kps, scores
+
+
+def test_elbow_extension_straight_arm_is_180():
+    kps, scores = _one_arm_kps((100.0, 100.0), (100.0, 200.0), (100.0, 300.0))
+    assert abs(elbow_extension_2d(kps, scores, side="left") - 180.0) < 3.0
+
+
+def test_elbow_extension_bent_arm_is_90():
+    kps, scores = _one_arm_kps((100.0, 100.0), (100.0, 200.0), (200.0, 200.0))
+    assert abs(elbow_extension_2d(kps, scores, side="left") - 90.0) < 5.0
+
+
+def test_elbow_extension_nan_when_wrist_low_confidence():
+    kps, scores = _one_arm_kps((100.0, 100.0), (100.0, 200.0), (100.0, 300.0))
+    scores[9] = 0.05  # L_wrist below threshold
+    assert math.isnan(elbow_extension_2d(kps, scores, side="left"))
