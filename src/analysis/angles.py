@@ -306,3 +306,43 @@ def wrist_extension_2d(
         return float("nan")
     # Image y grows down; wrist BELOW elbow means wrist.y > elbow.y → positive.
     return float(kps_2d[wrist_i, 1] - kps_2d[elbow_i, 1]) / forearm_len
+
+
+def cross_body_adduction_2d(
+    kps_2d: np.ndarray,
+    scores: np.ndarray | None = None,
+    side: str = "left",
+    score_threshold: float = 0.3,
+) -> float:
+    """Cross-body shoulder-stretch metric, in degrees.
+
+    Angle at the ACTIVE shoulder between the vector to the OPPOSITE shoulder and
+    the vector to the active elbow. Arm pulled across the chest toward the
+    opposite shoulder -> the two vectors align -> ~0 deg. Arm hanging at the side
+    -> ~90 deg. So a SMALL angle means a good cross-body stretch.
+
+    `side` selects the arm being stretched ("left" => active L_shoulder/L_elbow,
+    opposite R_shoulder). Mirror-safe (uses the body's own shoulder vector).
+    NaN if the active shoulder, active elbow, or opposite shoulder is below
+    `score_threshold`, or any required pair is coincident.
+    """
+    if side == "left":
+        active_sh, active_el, opp_sh = L_SHOULDER, L_ELBOW, R_SHOULDER
+    elif side == "right":
+        active_sh, active_el, opp_sh = R_SHOULDER, R_ELBOW, L_SHOULDER
+    else:
+        raise ValueError(f"side must be 'left' or 'right', got {side!r}")
+
+    if scores is not None and (
+        scores[active_sh] < score_threshold
+        or scores[active_el] < score_threshold
+        or scores[opp_sh] < score_threshold
+    ):
+        return float("nan")
+
+    vertex = kps_2d[active_sh]
+    to_opp = kps_2d[opp_sh] - vertex
+    to_elbow = kps_2d[active_el] - vertex
+    if np.linalg.norm(to_opp) < 1e-6 or np.linalg.norm(to_elbow) < 1e-6:
+        return float("nan")
+    return angle_between_3_points(kps_2d[opp_sh], vertex, kps_2d[active_el])

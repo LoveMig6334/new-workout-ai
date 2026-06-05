@@ -4,6 +4,7 @@ import pytest
 from analysis.angles import (
     angle_between_3_points,
     craniovertebral_angle_2d,
+    cross_body_adduction_2d,
     forward_head_offset_normalized_2d,
     head_lateral_tilt_2d,
     knee_angles,
@@ -394,3 +395,30 @@ def test_wrist_extension_nan_when_side_missing():
     kps[10] = (210.0, 300.0)
     scores = np.zeros(17, dtype=np.float32)  # ALL low confidence
     assert math.isnan(wrist_extension_2d(kps, scores, side="auto"))
+
+
+def _arm_kps(l_sh, r_sh, l_el):
+    kps = np.zeros((17, 2), dtype=np.float32)
+    kps[5] = l_sh   # L_shoulder
+    kps[6] = r_sh   # R_shoulder
+    kps[7] = l_el   # L_elbow
+    scores = np.ones(17, dtype=np.float32)
+    return kps, scores
+
+
+def test_cross_body_adduction_small_when_arm_across_chest():
+    # left arm pulled horizontally toward the right shoulder -> ~0 deg
+    kps, scores = _arm_kps((100.0, 200.0), (200.0, 200.0), (180.0, 200.0))
+    assert cross_body_adduction_2d(kps, scores, side="left") < 15.0
+
+
+def test_cross_body_adduction_ninety_when_arm_hanging():
+    # left arm hanging straight down -> ~90 deg from the shoulder line
+    kps, scores = _arm_kps((100.0, 200.0), (200.0, 200.0), (100.0, 300.0))
+    assert abs(cross_body_adduction_2d(kps, scores, side="left") - 90.0) < 5.0
+
+
+def test_cross_body_adduction_nan_when_elbow_low_confidence():
+    kps, scores = _arm_kps((100.0, 200.0), (200.0, 200.0), (180.0, 200.0))
+    scores[7] = 0.05  # L_elbow below threshold
+    assert math.isnan(cross_body_adduction_2d(kps, scores, side="left"))
