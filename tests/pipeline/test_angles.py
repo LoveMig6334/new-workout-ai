@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 from analysis.angles import (
     angle_between_3_points,
+    arm_elevation_2d,
     craniovertebral_angle_2d,
     cross_body_adduction_2d,
     elbow_extension_2d,
@@ -449,3 +450,30 @@ def test_elbow_extension_nan_when_wrist_low_confidence():
     kps, scores = _one_arm_kps((100.0, 100.0), (100.0, 200.0), (100.0, 300.0))
     scores[9] = 0.05  # L_wrist below threshold
     assert math.isnan(elbow_extension_2d(kps, scores, side="left"))
+
+
+def test_arm_elevation_hanging_is_zero():
+    # elbow directly below shoulder -> 0 deg
+    kps, scores = _one_arm_kps((100.0, 100.0), (100.0, 200.0), (100.0, 300.0))
+    assert arm_elevation_2d(kps, scores, side="left") < 5.0
+
+
+def test_arm_elevation_horizontal_is_ninety():
+    # elbow horizontal from shoulder -> 90 deg
+    kps, scores = _one_arm_kps((100.0, 100.0), (200.0, 100.0), (300.0, 100.0))
+    assert abs(arm_elevation_2d(kps, scores, side="left") - 90.0) < 5.0
+
+
+def test_arm_elevation_mirror_invariant_magnitude():
+    # mirroring x keeps the elevation magnitude the same
+    kps, scores = _one_arm_kps((100.0, 100.0), (200.0, 100.0), (300.0, 100.0))
+    left = arm_elevation_2d(kps, scores, side="left")
+    kps_m = kps.copy()
+    kps_m[:, 0] = 400.0 - kps_m[:, 0]
+    assert abs(arm_elevation_2d(kps_m, scores, side="left") - left) < 1.0
+
+
+def test_arm_elevation_nan_when_elbow_low_confidence():
+    kps, scores = _one_arm_kps((100.0, 100.0), (200.0, 100.0), (300.0, 100.0))
+    scores[7] = 0.05  # L_elbow below threshold
+    assert math.isnan(arm_elevation_2d(kps, scores, side="left"))

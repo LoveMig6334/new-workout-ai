@@ -391,3 +391,46 @@ def elbow_extension_2d(
     ):
         return float("nan")
     return angle_between_3_points(kps_2d[sh_i], kps_2d[el_i], kps_2d[wr_i])
+
+
+def arm_elevation_2d(
+    kps_2d: np.ndarray,
+    scores: np.ndarray | None = None,
+    side: str = "auto",
+    score_threshold: float = 0.3,
+) -> float:
+    """Upper-arm elevation in degrees: angle of (shoulder->elbow) from downward
+    image-vertical (0, +1). 0 deg = arm hanging down, 90 deg = raised to
+    horizontal, 180 deg = straight overhead. Magnitude-based (mirror-safe).
+
+    `side="auto"` picks the arm with the higher minimum shoulder+elbow
+    confidence. NaN if no usable side or the upper arm is collapsed.
+    """
+    candidates: list[tuple[int, int]] = []
+    if side in ("left", "auto"):
+        candidates.append((L_SHOULDER, L_ELBOW))
+    if side in ("right", "auto"):
+        candidates.append((R_SHOULDER, R_ELBOW))
+    if not candidates:
+        raise ValueError(f"side must be 'left', 'right', or 'auto', got {side!r}")
+
+    usable: list[tuple[tuple[int, int], float]] = []
+    for sh_i, el_i in candidates:
+        if scores is not None and (
+            scores[sh_i] < score_threshold or scores[el_i] < score_threshold
+        ):
+            continue
+        s = float(min(scores[sh_i], scores[el_i])) if scores is not None else 1.0
+        usable.append(((sh_i, el_i), s))
+    if not usable:
+        return float("nan")
+    (sh_i, el_i), _ = max(usable, key=lambda t: t[1])
+
+    upper = kps_2d[el_i] - kps_2d[sh_i]
+    norm = float(np.linalg.norm(upper))
+    if norm < 1e-6:
+        return float("nan")
+    down = np.array([0.0, 1.0], dtype=np.float32)
+    cos = float(np.dot(upper, down) / norm)
+    cos = float(np.clip(cos, -1.0, 1.0))
+    return float(np.degrees(np.arccos(cos)))
