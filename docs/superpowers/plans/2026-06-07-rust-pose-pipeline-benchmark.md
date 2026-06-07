@@ -92,7 +92,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-FIXTURE = PROJECT_ROOT / "data" / "neck_stretch_01.jpg"
+FIXTURE = PROJECT_ROOT / "data" / "neck_stretch" / "neck_stretch_01.jpg"
 BIN = PROJECT_ROOT / "data" / "neck_stretch_01_bgr.bin"
 META = PROJECT_ROOT / "data" / "neck_stretch_01_meta.json"
 REF = PROJECT_ROOT / "data" / "neck_stretch_01_pose_ref.json"
