@@ -52,6 +52,61 @@ Rewriting this 2D pose pipeline from Python to Rust buys **≈0% end-to-end** on
 
 This is direct, measured evidence for the project's thesis direction: **to speed up the realtime pipeline, shrink the 2D model (the native inference), not rewrite the host language.** It also refines the earlier rough estimate ("2D stage is ~94% native `session.run`; a Rust port buys ~3%") — on this fixture/machine the Rust port buys ~0% net, because the scalar-resize penalty offsets the small glue wins.
 
+## Follow-up: closing the preprocess gap
+
+The one stage where Rust lost — `yolox.preprocess` (letterbox resize 500→640 + CHW
+transpose), 1.88 ms vs cv2's ~0.25 ms — was profiled with a criterion ablation
+(`pose-bench/benches/preprocess.rs`) and then optimized.
+
+**Why the naive Rust was slow** (criterion, resize-only, 500→640×3):
+
+| variant | mean | vs naive |
+|---|---:|---:|
+| naive (closures, per-channel coord recompute) | 1.91 ms | — |
+| coords computed once per pixel | 1.66 ms | −13% |
+| + separable weight tables (cv2-style) | 1.11 ms | −42% |
+| + unchecked indexing | 1.09 ms | −43% |
+| `fast_image_resize` (single-thread SIMD)¹ | 1.59 ms | −17% |
+
+The dominant waste was **recomputing the bilinear source coordinates + weights for
+every (pixel, channel)** through closures; cv2 (and the `tables` variant) precompute
+separable per-row/col weight tables once. Bounds checks were negligible (−1.5%), and
+the separate CHW transpose was never the problem (0.09 ms).
+
+**The optimization (shipped):** a single fused `letterbox_to_chw` — table-driven,
+unchecked, writing planar CHW f32 directly in one pass (no intermediate u8 canvas, no
+second transpose). It keeps the `cv2(u8)→numpy(f32)` quantization, so keypoints are
+unchanged.
+
+- micro-bench (resize+transpose→CHW): 2.00 ms → **1.15 ms**
+- in-app `yolox.preprocess`: 1.88 ms → **1.10 ms** (1.72×)
+- **`frame_total`: 19.76 ms → 18.71 ms; 50.6 → 53.4 fps**
+- parity: still **1.97 px** (identical keypoints)
+
+**Why cv2 is still faster** (~0.11 ms in a tight loop) — decomposed by experiment:
+
+| factor | measurement | gain |
+|---|---|---:|
+| algorithm (weight tables) | naive 1.91 → scalar 1.09 ms | 1.75× |
+| SIMD + fixed-point (NEON, integer weights) | scalar 1.09 → 1-thread cv2 0.42 ms | 2.6× |
+| multithreading (OpenCV `parallel_for_`, 18 cores) | 1-thread cv2 0.42 → 18-thread 0.11 ms | 3.7× |
+
+(1.75 × 2.6 × 3.7 ≈ 17×.) Confirmed directly: `cv2.setNumThreads(1)` gives 0.42 ms
+vs 0.11 ms default. This also explains the surprise that off-the-shelf
+`fast_image_resize` (single-thread SIMD, 1.59 ms) *lost* to the tuned scalar — cv2's
+edge is hand-NEON **plus** multithreading, not SIMD alone; single-thread cv2 is only
+2.6× over the scalar. Matching cv2 fully in Rust would need NEON + rayon, recovering
+~0.8 ms of an inference-bound frame, so it is documented rather than shipped.
+
+**Net effect:** with the preprocess fixed, **Rust 18.71 ms now edges Python 20.05 ms
+(~7% faster)** — but the headline conclusion is unchanged: the frame is
+inference-bound (the two `*.run` stages are 88% and identical across languages), so
+the gain is small and comes entirely from the one stage where naive scalar Rust had
+been leaving performance on the table.
+
+¹ The `fast_image_resize` variant also pays a canvas copy the scalar variants avoid,
+so it is an upper bound on that crate's cost here, not a pure resize comparison.
+
 ## Caveats
 
 - 3D MotionBERT lift and the OpenCV 3-panel GUI are **excluded by design** (visualization-only / display path) — see the spec.
