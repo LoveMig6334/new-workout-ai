@@ -107,6 +107,51 @@ been leaving performance on the table.
 ¹ The `fast_image_resize` variant also pays a canvas copy the scalar variants avoid,
 so it is an upper bound on that crate's cost here, not a pure resize comparison.
 
+## Pushing for 60 fps — Measure · Isolate · Optimize
+
+**Measure.** Optimized frame = 18.71 ms (53.4 fps): `yolox.run` 8.97 + `rtmpose.run`
+8.39 = **17.36 ms native ANE inference** + ~1.35 ms glue.
+
+**Isolate.** The two `*.run` stages are **93% of the frame** and execute on the native
+CoreML/ANE — Rust cannot speed them up. So the *sequential* ceiling is
+`1 / 17.36 ms ≈ 57.6 fps` **even with zero-cost glue**. 60 fps is therefore *not*
+reachable by host-code optimization alone; it requires doing less inference per frame.
+
+**Optimize.**
+
+*1 — Rayon-parallel preprocess* (multithreading, cv2's biggest single edge).
+`letterbox_to_chw` now parallelizes over output rows. The full resize ladder
+(criterion, 500→640×3):
+
+| variant | mean | vs naive |
+|---|---:|---:|
+| naive (per-channel coord recompute) | 1.85 ms | — |
+| tuned scalar (tables + unsafe) | 1.09 ms | 1.7× |
+| `fast_image_resize` (1-thread SIMD) | 1.59 ms | 1.2× |
+| **rayon (multithread scalar)** | **0.34 ms** | **5.4×** |
+
+In-app `yolox.preprocess` 1.10 → **0.44 ms**; frame 18.71 → **18.04 ms (55.4 fps)**,
+parity preserved (1.97 px). Notably the multithreaded *scalar* Rust (0.34 ms) beats
+both the SIMD crate and single-thread cv2 (0.42 ms) — but can't move the
+inference-bound frame past ~56 fps.
+
+*2 — Detection striding* (the lever that clears 60). Run YOLOX every Nth frame and
+reuse the bbox (a person barely moves frame-to-frame); RTMPose runs every frame:
+
+| config | frame | throughput |
+|---|---:|---:|
+| STRIDE=1 (rayon preprocess) | 18.04 ms | 55.4 fps |
+| **STRIDE=2** (detect ~30 Hz, pose every frame) | **13.60 ms** | **73.5 fps** |
+
+This is the canonical real-time-pose throughput technique (the app's `--pose-stride`
+flag anticipates it); accuracy cost is negligible for a slow-moving seated subject.
+
+**Result.** Stable 60 fps is reached at **STRIDE=2 (73.5 fps, with margin)** —
+`FRAMES=600 STRIDE=2 cargo run --release --bin bench`. Other levers, not pursued:
+smaller models (lightweight YOLOX-tiny + RTMPose-s ≈ 12 ms CoreML → ~80 fps — the
+thesis-direction model-compression path), lower-precision inference, or a 2-thread
+pipeline (likely null: the single ANE serializes two concurrent model runs).
+
 ## Caveats
 
 - 3D MotionBERT lift and the OpenCV 3-panel GUI are **excluded by design** (visualization-only / display path) — see the spec.
