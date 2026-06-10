@@ -24,7 +24,9 @@ def test_front_hand_metadata():
     ex = FrontHandStretchLeft()
     assert ex.name == "front_hand_stretch_left"
     assert ex.target.side == "left"
-    assert [j.name for j in ex.target.joints] == ["elbow_extension", "arm_elevation"]
+    # arm_elevation was dropped in the 2026-06-11 re-tune (non-discriminating);
+    # elbow extension is the only scored joint now.
+    assert [j.name for j in ex.target.joints] == ["elbow_extension"]
     assert CameraView.FRONT in ex.target.valid_views
 
 
@@ -32,24 +34,31 @@ def test_back_hand_metadata():
     ex = BackHandStretchRight()
     assert ex.name == "back_hand_stretch_right"
     assert ex.target.side == "right"
-    assert [j.name for j in ex.target.joints] == ["elbow_extension", "arm_elevation"]
+    assert [j.name for j in ex.target.joints] == ["elbow_extension"]
 
 
-def test_in_target_when_arm_straight_and_horizontal():
-    # shoulder->elbow->wrist colinear horizontal: elbow ~180, elevation ~90
-    f = _frame((100.0, 100.0), (200.0, 100.0), (300.0, 100.0), side="left")
+def test_target_elbow_centered_on_observed_correct_pose():
+    # Re-tuned to the validation correct-pose median: front ~125, back ~135.
+    assert FrontHandStretchLeft().target.joints[0].target_deg == 125.0
+    assert BackHandStretchLeft().target.joints[0].target_deg == 135.0
+
+
+def test_in_target_when_elbow_near_observed_correct_angle():
+    # wrist (270,170) over shoulder/elbow at y=100 gives elbow ~135 deg, which is
+    # in-target for both front (125 +/- 35 -> 90..160) and back (135 +/- 35 -> 100..170).
+    f = _frame((100.0, 100.0), (200.0, 100.0), (270.0, 170.0), side="left")
     for ex in (FrontHandStretchLeft(), BackHandStretchLeft()):
         in_target, _ = score_frame(ex.target, ex.measure(f))
         assert in_target is True, ex.name
 
 
-def test_out_of_target_when_arm_bent_and_hanging():
-    # bent + hanging: elbow ~90, elevation ~0 -> both joints fail
-    f = _frame((100.0, 100.0), (100.0, 200.0), (200.0, 200.0), side="left")
+def test_out_of_target_when_arm_sharply_bent():
+    # wrist (130,170) gives elbow ~45 deg -> below both lower bounds.
+    f = _frame((100.0, 100.0), (200.0, 100.0), (130.0, 170.0), side="left")
     ex = FrontHandStretchLeft()
     in_target, violations = score_frame(ex.target, ex.measure(f))
     assert in_target is False
-    assert {v.name for v in violations} == {"elbow_extension", "arm_elevation"}
+    assert {v.name for v in violations} == {"elbow_extension"}
 
 
 def test_front_and_back_share_metric_but_differ_in_text():
