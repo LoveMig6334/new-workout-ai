@@ -15,6 +15,8 @@ Run:
     uv run python src/test_2D_3D.py
 
 Keys:
+    s       — save the current raw camera frame (no overlays / no rig) to
+              data/validation_set/ as a clean validation image
     q / Esc — quit
 
 Why this exists
@@ -68,6 +70,11 @@ from render import SKELETON  # noqa: E402
 CAM_WIDTH = 640
 CAM_HEIGHT = 480
 PANEL_PAD = 80  # extra vertical room below each panel for readouts
+
+# Where the 's' key drops clean (un-annotated, un-mirrored) camera frames. These
+# are raw inference-orientation images — no skeleton, no tilt overlay, no rig —
+# suitable for building a pose-validation set.
+VALIDATION_DIR = PROJECT_ROOT / "data" / "validation_set"
 
 # Diagnostic runs both heavy stages at the camera's native 30 fps. Profiled
 # 2026-05-23 (balanced + CoreML): 2D infer + 3D lift combined = ~22.8 ms median
@@ -430,6 +437,15 @@ def run(argv=None) -> None:
     # Smooth FPS over a small window.
     frame_times: list[float] = []
 
+    # Screenshot state. Pressing 's' schedules a save SAVE_DELAY_S in the future
+    # (time to get into position); `pending_save_ts` is the wall-clock deadline,
+    # and `last_save_msg`/`last_save_ts` drive a brief confirmation toast.
+    SAVE_DELAY_S = 3.0
+    save_count = 0
+    pending_save_ts: Optional[float] = None
+    last_save_msg: Optional[str] = None
+    last_save_ts = 0.0
+
     window_name = "test_2D_3D"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
 
@@ -440,6 +456,20 @@ def run(argv=None) -> None:
             if read is None:
                 continue
             frame_bgr, frame_ts = read
+
+            # Deferred screenshot: once the 3s countdown elapses, save the RAW
+            # frame — un-mirrored, no skeleton/overlay/rig — so the validation set
+            # matches the orientation inference actually sees.
+            if pending_save_ts is not None and time.time() >= pending_save_ts:
+                VALIDATION_DIR.mkdir(parents=True, exist_ok=True)
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                out_path = VALIDATION_DIR / f"val_{stamp}_{save_count:03d}.png"
+                cv2.imwrite(str(out_path), frame_bgr)
+                save_count += 1
+                pending_save_ts = None
+                last_save_msg = f"saved {out_path.name}"
+                last_save_ts = time.time()
+                print(f"[test_2D_3D] {last_save_msg} -> {out_path}")
 
             # Run 2D inference only on a new camera frame (timestamp gate, matching
             # app.py); reuse the last result on duplicate frames so the panels still
@@ -604,11 +634,30 @@ def run(argv=None) -> None:
             fps = len(frame_times)
             _draw_text(
                 cam_panel,
-                f"fps={fps}  press q to quit",
+                f"fps={fps}  press s to save raw frame, q to quit",
                 (12, 30 + CAM_HEIGHT + 50),
                 color=(180, 180, 180),
                 scale=0.5,
             )
+            # Countdown while a save is pending, then a brief confirmation toast
+            # (~2s) once it lands.
+            if pending_save_ts is not None:
+                remaining = max(0.0, pending_save_ts - time.time())
+                _draw_metric_block(
+                    cam_panel,
+                    12,
+                    80,
+                    [(f"saving in {remaining:.1f}s...", _AMBER)],
+                    box_w=280,
+                )
+            elif last_save_msg is not None and (time.time() - last_save_ts) < 2.0:
+                _draw_metric_block(
+                    cam_panel,
+                    12,
+                    80,
+                    [(last_save_msg, _GREEN)],
+                    box_w=280,
+                )
 
             # 2D panel: the canonical measurement.
             label_2d, color_2d = _tilt_status(tilt_2d, target, tol)
@@ -684,6 +733,10 @@ def run(argv=None) -> None:
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
+            if key == ord("s"):
+                # Schedule the capture SAVE_DELAY_S from now so you can get into
+                # position; the actual save happens at the deadline (below).
+                pending_save_ts = time.time() + SAVE_DELAY_S
 
             # Cap UI loop at 30 fps (matches a typical webcam's native rate). With
             # inference throttled to 15 Hz separately, the camera panel still updates
