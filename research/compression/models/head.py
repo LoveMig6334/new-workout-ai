@@ -3,7 +3,6 @@
 Reduce to K channels, flatten the spatial map per keypoint, then two linear
 classifiers (shared across keypoints) to the x/y bin axes.
 """
-import torch
 import torch.nn as nn
 
 

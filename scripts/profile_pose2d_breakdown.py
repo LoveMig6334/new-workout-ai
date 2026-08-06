@@ -101,7 +101,7 @@ def main() -> None:
     wall = time.time() - wall0
     fps = args.frames / wall
 
-    print(f"\n=== Python Pose2D breakdown (balanced + CoreML) ===")
+    print("\n=== Python Pose2D breakdown (balanced + CoreML) ===")
     print(f"{'stage':<22} {'mean ms':>9} {'p95 ms':>9}")
     print("-" * 44)
     md = ["## python (CoreML)\n",
