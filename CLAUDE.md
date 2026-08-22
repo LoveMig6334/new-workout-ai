@@ -8,7 +8,7 @@ Real-time webcam-based form coach for macOS Apple Silicon. Streams from the webc
 
 **Two exercise modes coexist in the codebase:**
 
-- **Guided neck-stretch routine (current entry point)** — `app.run()` loads pose + LLM + TTS once, then loops `choose_routine()` → `run_neck_stretch_routine()`. The routine is driven by `RoutineFSM` (`src/routine.py`): SETUP (clickable Start) → POSITIONING (humanoid outline; 3s clean-frame window doubles as calibration) → COUNTDOWN (3·2·1 + spoken side cue) → HOLD (fixed 25s wall-clock; form measured per frame via 2D-direct tilt + `score_frame`) → TRANSITION → repeat for 4 alternating sides (left, right, left, right) → SUMMARY. Per-set scoring reuses `rules_hold.py` (`score_frame` per frame + `score_hold` at set end) + `NeckStretchLeft`/`NeckStretchRight` exercise data; the app accumulates in-target time and counts drift edges directly rather than driving `HoldFSM` (the fixed-wall-clock set makes its IDLE→…→COMPLETE lifecycle unnecessary). Audio is spoken Thai via `feedback/tts.py` (`GeminiTTS` + macOS `say` fallback, played by `TTSWorker`). Screens are drawn by `src/screens.py`. The 3D rig is not used in this demo. Design spec: `docs/superpowers/specs/2026-05-23-neck-stretch-realtime-demo-design.md`; plan: `docs/superpowers/plans/2026-05-23-neck-stretch-realtime-demo.md`.
+- **Guided neck-stretch routine (current entry point)** — `app.run()` loads pose + LLM + TTS once, then loops `choose_routine()` → `run_neck_stretch_routine()`. The routine is driven by `RoutineFSM` (`src/routine.py`): SETUP (clickable Start) → POSITIONING (humanoid outline; 3s clean-frame window doubles as calibration) → COUNTDOWN (3·2·1 + spoken side cue) → HOLD (fixed 25s wall-clock; form measured per frame via 2D-direct tilt + `score_frame`) → TRANSITION → repeat for 4 alternating sides (left, right, left, right) → SUMMARY. Per-set scoring reuses `rules_hold.py` (`score_frame` per frame + `score_hold` at set end) + `NeckStretchLeft`/`NeckStretchRight` exercise data; the app accumulates in-target time and counts drift edges directly rather than driving `HoldFSM` (the fixed-wall-clock set makes its IDLE→…→COMPLETE lifecycle unnecessary). Audio is spoken Thai via `feedback/voxcpm_tts.py` (`VoxCPMTTS`, on-device VoxCPM2 — the default; `GeminiTTS` via `--tts gemini`; macOS `say` as the last-resort fallback for both), played by `TTSWorker`. Screens are drawn by `src/screens.py`. The 3D rig is not used in this demo. Design spec: `docs/superpowers/specs/2026-05-23-neck-stretch-realtime-demo-design.md`; plan: `docs/superpowers/plans/2026-05-23-neck-stretch-realtime-demo.md`.
 - **Squat coaching (rep-based, preserved)** — original `SquatFSM` (STANDING → DESCENT → BOTTOM → ASCENT) + `analysis/rules_squat.py::score_rep`. LLM fires on rep completion. The code is intact and the tests still cover it, but **`main.py` no longer routes to it** — the squat flow is parked while the stretch slice is in active development. To re-expose squats from the entry point, register a squat-shaped `Exercise` (or add a CLI flag in `app.run`).
 
 Weights (Qwen, MotionBERT, RTMPose) are loaded once and reused across all sets and routine loops. Spec for the office-syndrome stretch architecture: `docs/superpowers/specs/2026-05-22-office-syndrome-stretches-design.md`.
@@ -23,6 +23,11 @@ uv run python scripts/download_models.py      # one-time, ~6 GB into ./models/
 uv run python main.py                         # guided neck-stretch routine: Start screen → positioning/calibration → 4×25s alternating holds with spoken Thai cues → summary; q/Esc quits
 uv run python main.py --source ip --url http://<phone-ip>:8080/video   # same routine, frames from an Android IP Webcam app over the LAN
 uv run python -m camera --url http://<phone-ip>:8080/video             # standalone IP webcam preview (verify the phone stream first)
+
+uv run python main.py --tts gemini            # same routine, old Google TTS engine instead of on-device VoxCPM2
+uv run python scripts/bench_voxcpm.py         # TTS throughput on the demo's real Thai phrases (x-realtime + time-to-first-audio)
+uv run python scripts/design_voice.py         # audition energetic Thai coach voices -> voices/auditions/*.wav
+uv run python scripts/design_voice.py --promote bright_female_coach_take2   # freeze the winner as voices/coach.wav
 
 uv run python src/test_2D_3D.py               # 3-panel diagnostic: camera / 2D pose + metrics / 3D rig — live, with per-stage profiling + 2D cookbook + camera-view label (mirrored display)
 uv run python scripts/profile_pipeline.py     # headless per-stage timing harness (CPU%, ms/stage); flags: --onnx-threads, --pose-stride, --output
@@ -49,8 +54,19 @@ Single-process pipeline driven by `src/app.py::run()`. Top-level `run()` loads p
 3s clean-frame window doubles as calibration) → COUNTDOWN (3·2·1 + side cue) →
 HOLD (fixed 25s wall-clock; form measured per frame via the 2D-direct tilt +
 `score_frame`) → TRANSITION → repeat for 4 alternating sides → SUMMARY. Audio is
-spoken Thai via `feedback/tts.py` (`GeminiTTS` + macOS `say` fallback, played by
-`TTSWorker`). Screens are drawn by `src/screens.py`. The 3D rig is not used here.
+spoken Thai via `feedback/voxcpm_tts.py` (`VoxCPMTTS` on-device VoxCPM2 by
+default, `GeminiTTS` via `--tts gemini`, macOS `say` as the shared last-resort
+fallback), played by `TTSWorker`. Screens are drawn by `src/screens.py`. The 3D
+rig is not used here.
+
+**TTS voice stability.** VoxCPM2 voice design re-samples a *new* voice on every
+call, so it is never used at runtime. `scripts/design_voice.py` auditions
+candidate descriptions offline, the winner is promoted to `voices/coach.wav`, and
+`VoxCPMTTS` clones from that fixed clip (`ref_audio`) on every utterance. Weights
+are `models/voxcpm2/8bit` (`mlx-community/VoxCPM2-8bit`, MLX). Measured ~2.5x
+realtime at the default 10 timesteps on an M5 Max — see
+`docs/perf/2026-08-09-voxcpm2-tts.md`. Note `mlx-audio` must be ≥ 0.4.7; 0.4.3
+ships VoxCPM v1 only and has no `voxcpm2` backend.
 
 Data flow per frame (hold mode — used within each set of the routine):
 
@@ -133,6 +149,7 @@ All models live under `./models/` (gitignored) and are downloaded by `scripts/do
 - `models/rtmlib_cache/` — YOLOX + RTMPose ONNX, all three rtmlib tiers cached (tiny/m/x detectors, s/m/x pose). `Pose2D` defaults to **`mode="balanced"` (YOLOX-m + RTMPose-m) + `accelerator="coreml"`** (Apple Neural Engine). Benchmarks (`docs/perf/2026-05-23-coreml-experiment.md`): balanced is 8.7 fps on CPU but 54 fps on CoreML, with noticeably better keypoint accuracy than lightweight — the upgrade is what makes the 2D-direct CVA / forward-head metrics reliable. CoreML uses `RequireStaticInputShapes=1` + `ModelFormat=MLProgram` so the dynamic-shape YOLOX NMS subgraph falls back to CPU (dodges the zero-detection crash). It also sets `ModelCacheDirectory=models/coreml_cache` (gitignored) + `SpecializationStrategy=FastPrediction` so the compiled `.mlmodelc` persists across launches instead of recompiling both models every start (Pose2D construction ~0.5 s cold → ~0.1 s warm). ORT never invalidates this cache — clear `models/coreml_cache/` if you swap a model file or change EP options. `Pose2D` also pins `intra_op_num_threads=2` (faster *and* ~80% less CPU than ORT's all-cores default on M-series).
 - `models/motionbert/checkpoint/pose3d/FT_MB_lite_MB_ft_h36m_global_lite/best_epoch.bin` — MotionBERT-Lite weights (HF: `walterzhu/MotionBERT`). Visualization-only (see "2D-direct measurement").
 - `models/qwen3_5_4b_mxfp4/` — Qwen3.5-4B mxfp4 mlx-vlm snapshot
+- `models/voxcpm2/8bit/` — VoxCPM2 Thai TTS, 3.0 GB (`hf download mlx-community/VoxCPM2-8bit --local-dir models/voxcpm2/8bit`). `bf16` (5.0 GB) and `4bit` (2.3 GB) variants exist; 8-bit is the default. Not yet in `scripts/download_models.py`.
 
 `vendor/motionbert/` is a checked-out copy of the upstream MotionBERT repo (gitignored as `vendor/`). `pose3d.py` does `sys.path.insert(0, MOTIONBERT_DIR)` and imports `lib.model.DSTformer` + `lib.utils.tools.get_config` from it. The config file at `vendor/motionbert/configs/pose3d/MB_ft_h36m_global_lite.yaml` is required at construction time. If `vendor/` is missing or wiped, `Pose3D` cannot be constructed — re-clone MotionBERT into `vendor/motionbert/`.
 

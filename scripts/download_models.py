@@ -35,7 +35,7 @@ def download_motionbert():
 
 
 def download_qwen():
-    print("[3/3] Downloading Qwen3.5-4B (mxfp4 mlx-vlm)...")
+    print("[3/4] Downloading Qwen3.5-4B (mxfp4 mlx-vlm)...")
     from huggingface_hub import snapshot_download
 
     target_dir = MODELS_DIR / "qwen3_5_4b_mxfp4"
@@ -47,11 +47,25 @@ def download_qwen():
     print(f"       Qwen at {path}")
 
 
+def download_voxcpm():
+    print("[4/4] Downloading VoxCPM2 Thai TTS (8-bit MLX, ~3 GB)...")
+    from huggingface_hub import snapshot_download
+
+    target_dir = MODELS_DIR / "voxcpm2" / "8bit"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = snapshot_download(
+        repo_id="mlx-community/VoxCPM2-8bit",
+        local_dir=str(target_dir),
+    )
+    print(f"       VoxCPM2 at {path}")
+
+
 def main():
     MODELS_DIR.mkdir(exist_ok=True)
     download_rtmpose()
     download_motionbert()
     download_qwen()
+    download_voxcpm()
     print("\nAll models downloaded.")
 
 

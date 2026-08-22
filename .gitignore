@@ -17,6 +17,9 @@ vendor/
 .pytest_cache/
 .ruff_cache/
 
+# TTS voice auditions (throwaway; the promoted voices/coach.wav IS committed)
+/voices/auditions/
+
 # Notebook artefacts
 .ipynb_checkpoints/
 notebooks/data/

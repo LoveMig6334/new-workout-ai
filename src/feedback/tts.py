@@ -16,7 +16,7 @@ import tempfile
 import threading
 import wave
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Protocol
 
 _GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
 _GEMINI_VOICE = "Kore"  # multilingual prebuilt voice; handles Thai
@@ -33,6 +33,34 @@ def _pcm_to_wav(pcm: bytes, sample_rate: int = _SAMPLE_RATE) -> bytes:
         wf.setframerate(sample_rate)
         wf.writeframes(pcm)
     return buf.getvalue()
+
+
+class SpeechSynthesizer(Protocol):
+    """What TTSWorker needs from an engine — GeminiTTS or VoxCPMTTS."""
+
+    def synthesize(self, text: str) -> tuple[bytes, str]: ...
+
+
+def synthesize_say(text: str, voice: str = _SAY_VOICE) -> bytes:
+    """Offline macOS `say` synthesis. Returns AIFF bytes.
+
+    Shared by every engine as the last-resort fallback so the demo never goes
+    mute when a network call or a model load fails.
+    """
+    with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as f:
+        path = f.name
+    try:
+        subprocess.run(
+            ["say", "-v", voice, "-o", path, text],
+            check=True,
+            capture_output=True,
+        )
+        return Path(path).read_bytes()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 class GeminiTTS:
@@ -86,20 +114,7 @@ class GeminiTTS:
         return _pcm_to_wav(pcm)
 
     def _synthesize_say(self, text: str) -> bytes:
-        with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as f:
-            path = f.name
-        try:
-            subprocess.run(
-                ["say", "-v", _SAY_VOICE, "-o", path, text],
-                check=True,
-                capture_output=True,
-            )
-            return Path(path).read_bytes()
-        finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        return synthesize_say(text)
 
 
 class TTSWorker:
@@ -113,7 +128,7 @@ class TTSWorker:
     overlaps.
     """
 
-    def __init__(self, tts: GeminiTTS):
+    def __init__(self, tts: SpeechSynthesizer):
         self._tts = tts
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)

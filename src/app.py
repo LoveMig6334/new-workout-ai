@@ -124,10 +124,37 @@ def _parse_args(argv=None) -> argparse.Namespace:
         help="IP Webcam MJPEG URL (required for --source ip), "
         "e.g. http://192.168.1.42:8080/video",
     )
+    p.add_argument(
+        "--tts",
+        choices=("voxcpm", "gemini"),
+        default="voxcpm",
+        help="speech engine: voxcpm = on-device VoxCPM2 (default, no network); "
+        "gemini = Google AI Studio. Both fall back to macOS `say`.",
+    )
+    p.add_argument(
+        "--tts-timesteps",
+        type=int,
+        default=10,
+        help="VoxCPM2 diffusion steps: 10 best quality, 7 or 5 lower latency",
+    )
     args = p.parse_args(argv)
     if args.source == "ip" and not args.url:
         p.error("--source ip requires --url (e.g. http://192.168.1.42:8080/video)")
     return args
+
+
+def _build_tts(args):
+    """Construct the speech engine; VoxCPM2 falls back to Gemini if it can't load."""
+    if args.tts == "gemini":
+        return GeminiTTS()
+    from feedback.voxcpm_tts import VoxCPMTTS
+
+    tts = VoxCPMTTS(timesteps=args.tts_timesteps)
+    if not tts.available:
+        print("[tts] VoxCPM2 unavailable; falling back to Gemini")
+        return GeminiTTS()
+    tts.warmup()
+    return tts
 
 
 def run(argv=None):
@@ -145,8 +172,8 @@ def run(argv=None):
     worker = LLMWorker(llm)
     worker.start()
 
-    print("Initializing TTS + pre-caching cues...")
-    tts_worker = TTSWorker(GeminiTTS())
+    print(f"Initializing TTS ({args.tts}) + pre-caching cues...")
+    tts_worker = TTSWorker(_build_tts(args))
     tts_worker.precache(_CUE_PHRASES)
     tts_worker.start()
     print("Ready.")
