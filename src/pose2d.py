@@ -205,7 +205,10 @@ class StudentPose2D:
 
         sys.path.insert(0, str(PROJECT_ROOT / "research"))
         from compression.transforms import (
-            bbox_to_center_scale, get_warp_matrix, warp_keypoints, warp_image,
+            bbox_to_center_scale,
+            get_warp_matrix,
+            warp_keypoints,
+            warp_image,
         )
         from compression.simcc import decode_simcc
 
@@ -239,9 +242,10 @@ class StudentPose2D:
                 sx = arr
             elif arr.shape[-1] == ccfg.SIMCC_Y_BINS:
                 sy = arr
-        assert sx is not None and sy is not None, \
-            f"CoreML output shapes do not match SIMCC bins {ccfg.SIMCC_X_BINS}/{ccfg.SIMCC_Y_BINS}: " \
+        assert sx is not None and sy is not None, (
+            f"CoreML output shapes do not match SIMCC bins {ccfg.SIMCC_X_BINS}/{ccfg.SIMCC_Y_BINS}: "
             f"{[np.asarray(v).shape for v in out.values()]}"
+        )
 
         # Softmax along the bin axis so decode_simcc's peak-value confidence is
         # a probability in [0,1] — matches eval/coco_ap.run_val_ap, so the
@@ -255,6 +259,8 @@ class StudentPose2D:
         sy = _softmax_lastdim(sy)
 
         kps_in, scores = self._decode_simcc(sx, sy)
-        Minv = self._get_warp_matrix(center, scale, (ccfg.INPUT_W, ccfg.INPUT_H), inverse=True)
+        Minv = self._get_warp_matrix(
+            center, scale, (ccfg.INPUT_W, ccfg.INPUT_H), inverse=True
+        )
         kps_img = self._warp_keypoints(kps_in[0], Minv)
         return kps_img.astype(np.float32), scores[0].astype(np.float32)

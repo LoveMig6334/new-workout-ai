@@ -6,6 +6,7 @@ the gate does not flake on re-runs.
 
 Run: uv run python scripts/compare_pose_parity.py /Users/thatt/Dev/rust_project/pose-bench/out/rust_pose.json
 """
+
 from __future__ import annotations
 import json
 import sys

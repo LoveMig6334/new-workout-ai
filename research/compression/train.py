@@ -8,6 +8,7 @@ from the precomputed fp16 store, matched by ann_id.
 Usage:
   uv run python -m compression.train --split train --limit 10000 --epochs 20
 """
+
 import argparse
 import numpy as np
 import torch
@@ -28,6 +29,7 @@ def _device():
 
 class TrainSet(Dataset):
     """Wraps CocoTopDown; attaches GT simcc + teacher simcc (by ann_id)."""
+
     def __init__(self, ds: CocoTopDown, reader: SoftLabelReader, limit: int = 0):
         ids = reader.ann_ids()
         self.items = [i for i in range(len(ds)) if ds.samples[i]["id"] in ids]
@@ -45,16 +47,28 @@ class TrainSet(Dataset):
         tx, ty = self.reader.get(s["meta"]["ann_id"])
         return {
             "input": torch.from_numpy(s["input"]),
-            "gx": torch.from_numpy(gx), "gy": torch.from_numpy(gy),
+            "gx": torch.from_numpy(gx),
+            "gy": torch.from_numpy(gy),
             "tx": torch.from_numpy(tx.astype(np.float32)),
             "ty": torch.from_numpy(ty.astype(np.float32)),
             "vis": torch.from_numpy(s["vis"]),
         }
 
 
-def train(split="train", limit=0, epochs=20, batch=32, lr=1e-3, workers=4,
-          w_gt=1.0, w_kd=1.0, width=config.STUDENT_WIDTH, depth=config.STUDENT_DEPTH,
-          input_scale=1.0, tag=""):
+def train(
+    split="train",
+    limit=0,
+    epochs=20,
+    batch=32,
+    lr=1e-3,
+    workers=4,
+    w_gt=1.0,
+    w_kd=1.0,
+    width=config.STUDENT_WIDTH,
+    depth=config.STUDENT_DEPTH,
+    input_scale=1.0,
+    tag="",
+):
     """Core (notebook-callable) distillation loop. Returns the final ckpt path."""
     dev = _device()
     print(f"device={dev}")
@@ -63,8 +77,9 @@ def train(split="train", limit=0, epochs=20, batch=32, lr=1e-3, workers=4,
     ds = CocoTopDown(str(img_dir), str(ann))
     reader = SoftLabelReader(str(config.SOFTLABEL_DIR / split))
     train_set = TrainSet(ds, reader, limit=limit)
-    loader = DataLoader(train_set, batch_size=batch, shuffle=True,
-                        num_workers=workers, drop_last=True)
+    loader = DataLoader(
+        train_set, batch_size=batch, shuffle=True, num_workers=workers, drop_last=True
+    )
 
     model = StudentPose(width=width, depth=depth, input_scale=input_scale).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
@@ -78,10 +93,12 @@ def train(split="train", limit=0, epochs=20, batch=32, lr=1e-3, workers=4,
             inp = b["input"].to(dev)
             sx, sy = model(inp)
             vis = b["vis"].to(dev)
-            l_gt = kl_discret_loss(sx, b["gx"].to(dev), vis) + \
-                   kl_discret_loss(sy, b["gy"].to(dev), vis)
-            l_kd = kd_simcc_loss(sx, b["tx"].to(dev)) + \
-                   kd_simcc_loss(sy, b["ty"].to(dev))
+            l_gt = kl_discret_loss(sx, b["gx"].to(dev), vis) + kl_discret_loss(
+                sy, b["gy"].to(dev), vis
+            )
+            l_kd = kd_simcc_loss(sx, b["tx"].to(dev)) + kd_simcc_loss(
+                sy, b["ty"].to(dev)
+            )
             loss = w_gt * l_gt + w_kd * l_kd
             opt.zero_grad()
             loss.backward()
@@ -110,9 +127,20 @@ def main():  # thin CLI wrapper around train()
     ap.add_argument("--input_scale", type=float, default=1.0)
     ap.add_argument("--tag", default="")  # checkpoint suffix per ablation variant
     a = ap.parse_args()
-    train(split=a.split, limit=a.limit, epochs=a.epochs, batch=a.batch, lr=a.lr,
-          workers=a.workers, w_gt=a.w_gt, w_kd=a.w_kd, width=a.width, depth=a.depth,
-          input_scale=a.input_scale, tag=a.tag)
+    train(
+        split=a.split,
+        limit=a.limit,
+        epochs=a.epochs,
+        batch=a.batch,
+        lr=a.lr,
+        workers=a.workers,
+        w_gt=a.w_gt,
+        w_kd=a.w_kd,
+        width=a.width,
+        depth=a.depth,
+        input_scale=a.input_scale,
+        tag=a.tag,
+    )
 
 
 if __name__ == "__main__":

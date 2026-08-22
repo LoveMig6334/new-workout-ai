@@ -4,6 +4,7 @@ Reuses the project's Pose2D plumbing only for the rtmlib pose model + its simcc
 capture hook. We call the underlying ONNX session directly on our own
 already-warped crop so the teacher and student see identical inputs.
 """
+
 import numpy as np
 from pose2d import Pose2D  # from src/, on the pytest/app path
 

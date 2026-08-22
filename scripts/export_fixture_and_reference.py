@@ -3,6 +3,7 @@ and capture Pose2D's keypoints/scores as the cross-language parity reference.
 
 Run: uv run python scripts/export_fixture_and_reference.py
 """
+
 from __future__ import annotations
 import json
 import sys
@@ -45,8 +46,9 @@ def main() -> None:
             }
         )
     )
-    print(f"[export] wrote {REF.name}: "
-          f"kps[0]={kps[0].tolist()} score[0]={scores[0]:.3f}")
+    print(
+        f"[export] wrote {REF.name}: kps[0]={kps[0].tolist()} score[0]={scores[0]:.3f}"
+    )
 
 
 if __name__ == "__main__":

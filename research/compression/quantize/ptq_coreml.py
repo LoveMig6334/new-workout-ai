@@ -6,6 +6,7 @@ quantization via coremltools. Reports the size before/after.
 Usage:
   uv run python -m compression.quantize.ptq_coreml --ckpt models/compression/checkpoints/student_final.pt
 """
+
 import argparse
 import os
 import torch
@@ -38,18 +39,24 @@ def export(ckpt: str, out_dir: str) -> dict:
     q.save(int8_path)
 
     def _dir_mb(p):
-        total = sum(os.path.getsize(os.path.join(r, f))
-                    for r, _, fs in os.walk(p) for f in fs)
+        total = sum(
+            os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p) for f in fs
+        )
         return round(total / 1e6, 2)
 
-    return {"fp16_mb": _dir_mb(fp_path), "int8_mb": _dir_mb(int8_path),
-            "fp16_path": fp_path, "int8_path": int8_path}
+    return {
+        "fp16_mb": _dir_mb(fp_path),
+        "int8_mb": _dir_mb(int8_path),
+        "fp16_path": fp_path,
+        "int8_path": int8_path,
+    }
 
 
 def benchmark_coreml(mlpackage_path: str, iters: int = 100) -> dict:
     import time
     import numpy as np
     import coremltools as ct
+
     m = ct.models.MLModel(mlpackage_path)
     x = np.random.randn(1, 3, config.INPUT_H, config.INPUT_W).astype(np.float32)
     for _ in range(10):

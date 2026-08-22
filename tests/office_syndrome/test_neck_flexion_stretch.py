@@ -9,13 +9,16 @@ from exercises.neck_flexion_stretch import NeckFlexionStretch
 def _frame(ear, shoulder, side="left"):
     kps = np.zeros((17, 2), dtype=np.float32)
     if side == "left":
-        kps[3], kps[5] = ear, shoulder   # L_ear, L_shoulder
+        kps[3], kps[5] = ear, shoulder  # L_ear, L_shoulder
     else:
-        kps[4], kps[6] = ear, shoulder   # R_ear, R_shoulder
+        kps[4], kps[6] = ear, shoulder  # R_ear, R_shoulder
     scores = np.ones(17, dtype=np.float32)
     return PoseFrame(
-        timestamp=0.0, keypoints_2d=kps, scores=scores,
-        frame_shape=(720, 1280), keypoints_3d=None,
+        timestamp=0.0,
+        keypoints_2d=kps,
+        scores=scores,
+        frame_shape=(720, 1280),
+        keypoints_3d=None,
     )
 
 

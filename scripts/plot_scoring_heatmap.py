@@ -48,7 +48,9 @@ def main() -> None:
     ax.set_yticklabels(grid.index)
     ax.set_xlabel("Target level (label_M)")
     ax.set_ylabel("Exercise")
-    ax.set_title("Mean form score by exercise x target level\n(static-image validation set)")
+    ax.set_title(
+        "Mean form score by exercise x target level\n(static-image validation set)"
+    )
 
     # Annotate each cell with mean score and sample count.
     for i in range(grid.shape[0]):
@@ -58,9 +60,13 @@ def main() -> None:
             if np.isnan(val):
                 continue
             ax.text(
-                j, i, f"{val:.0f}\n(n={int(n)})",
-                ha="center", va="center",
-                color="black", fontsize=9,
+                j,
+                i,
+                f"{val:.0f}\n(n={int(n)})",
+                ha="center",
+                va="center",
+                color="black",
+                fontsize=9,
             )
 
     cbar = fig.colorbar(im, ax=ax)

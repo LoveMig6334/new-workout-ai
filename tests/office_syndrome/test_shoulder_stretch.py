@@ -11,8 +11,11 @@ def _frame(l_sh, r_sh, l_el, r_el):
     kps[5], kps[6], kps[7], kps[8] = l_sh, r_sh, l_el, r_el
     scores = np.ones(17, dtype=np.float32)
     return PoseFrame(
-        timestamp=0.0, keypoints_2d=kps, scores=scores,
-        frame_shape=(720, 1280), keypoints_3d=None,
+        timestamp=0.0,
+        keypoints_2d=kps,
+        scores=scores,
+        frame_shape=(720, 1280),
+        keypoints_3d=None,
     )
 
 

@@ -112,7 +112,9 @@ def precision_score(target: TargetPose, measured: dict[str, float]) -> float:
     if not target.joints:
         return float("nan")
     sevs = [
-        joint_severity(j.target_deg, j.tolerance_deg, measured.get(j.name, float("nan")))
+        joint_severity(
+            j.target_deg, j.tolerance_deg, measured.get(j.name, float("nan"))
+        )
         for j in target.joints
     ]
     mean_sev = sum(sevs) / len(sevs)
@@ -182,7 +184,7 @@ def score_image(
     # Best (max) score across variants; NaN scores sort last.
     best = max(
         variants,
-        key=lambda v: (v.score if not math.isnan(v.score) else -1.0),
+        key=lambda v: v.score if not math.isnan(v.score) else -1.0,
     )
     return best.score, best.exercise_name, view, n_valid, variants
 
@@ -385,7 +387,9 @@ def evaluate_validation_set(
     if folders is not None:
         wanted = set(folders)
         folder_dirs = [
-            d for d in folder_dirs if parse_folder_name(d.name)[0] in wanted  # type: ignore[index]
+            d
+            for d in folder_dirs
+            if parse_folder_name(d.name)[0] in wanted  # type: ignore[index]
         ]
 
     summaries: list[FolderSummary] = []
@@ -437,7 +441,7 @@ def format_summary_table(summary: EvalSummary) -> str:
             f"{f'{s.folder}_cat_{s.label}':<11}{s.exercise:<24}{s.label:>4}{s.n_images:>5}"
             f"{s.mean_score:>8.1f}{s.min_score:>7.1f}{s.max_score:>7.1f}"
             f"{f'{s.band_lo:.0f}-{s.band_hi:.0f}':>11}"
-            f"{f'{100*s.band_accuracy:.0f}%':>9}"
+            f"{f'{100 * s.band_accuracy:.0f}%':>9}"
         )
     lines.append("-" * len(header))
     lines.append(

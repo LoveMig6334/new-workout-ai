@@ -110,7 +110,9 @@ def parse_rubric_constants() -> dict:
     text = _read(RULES_HOLD)
     dur = re.search(r"(\d+)\s*\*\s*duration_ratio", text)
     prec = re.search(r"round\(\s*(\d+)\s*\*\s*\(1\.0", text)
-    stab = re.search(r"(\d+)\s*\*\s*math\.exp\(\s*-\s*([\d.]+)\s*\*\s*drift_count", text)
+    stab = re.search(
+        r"(\d+)\s*\*\s*math\.exp\(\s*-\s*([\d.]+)\s*\*\s*drift_count", text
+    )
     if not (dur and prec and stab):
         raise SkipFigure("could not parse score_hold constants from rules_hold.py")
     return {
@@ -224,7 +226,9 @@ def fig02_perf_coreml() -> Path:
         ax.annotate(
             f"{cpu[m]:.0f} ms",
             (bar.get_x() + bar.get_width() / 2, bar.get_height()),
-            ha="center", va="bottom", fontsize=8,
+            ha="center",
+            va="bottom",
+            fontsize=8,
         )
     for m, bar in zip(modes, b_cml):
         txt = f"{coreml[m]:.1f} ms\n{fps[m]:.0f} fps"
@@ -233,7 +237,9 @@ def fig02_perf_coreml() -> Path:
         ax.annotate(
             txt,
             (bar.get_x() + bar.get_width() / 2, bar.get_height()),
-            ha="center", va="bottom", fontsize=8,
+            ha="center",
+            va="bottom",
+            fontsize=8,
         )
     # Call out the balanced (default) speedup explicitly.
     bi = modes.index("balanced")
@@ -242,7 +248,8 @@ def fig02_perf_coreml() -> Path:
             f"balanced default:\n{speed['balanced']:.2f}x faster -> {fps['balanced']:.0f} fps",
             (bi, cpu["balanced"]),
             (bi - 0.1, cpu["balanced"] * 1.4),
-            ha="center", fontsize=8,
+            ha="center",
+            fontsize=8,
             arrowprops=dict(arrowstyle="->"),
         )
     return _save(fig, "02_perf_coreml.png")
@@ -250,12 +257,18 @@ def fig02_perf_coreml() -> Path:
 
 def fig08_rubric() -> Path:
     c = parse_rubric_constants()
-    parts = [("Duration", c["duration"]), ("Precision", c["precision"]), ("Stability", c["stability"])]
+    parts = [
+        ("Duration", c["duration"]),
+        ("Precision", c["precision"]),
+        ("Stability", c["stability"]),
+    ]
     fig, ax = plt.subplots(figsize=(7, 2.6))
     left = 0.0
     for label, val in parts:
         ax.barh([0], [val], left=left, label=f"{label} ({val})")
-        ax.text(left + val / 2, 0, f"{label}\n{val}", ha="center", va="center", fontsize=9)
+        ax.text(
+            left + val / 2, 0, f"{label}\n{val}", ha="center", va="center", fontsize=9
+        )
         left += val
     ax.set_xlim(0, left)
     ax.set_yticks([])
@@ -290,7 +303,9 @@ def fig08c_stability_decay() -> Path:
     ax.stem(n, stability)
     ax.set_xlabel("drift_count")
     ax.set_ylabel("stability points")
-    ax.set_title(f"Stability score vs drift count  ({c['stability']}*exp(-{c['decay']}*n))")
+    ax.set_title(
+        f"Stability score vs drift count  ({c['stability']}*exp(-{c['decay']}*n))"
+    )
     return _save(fig, "08c_stability_decay.png")
 
 
@@ -307,7 +322,15 @@ def fig10_band_heatmap() -> Path:
     ax.set_yticklabels(labels)
     for i in range(grid.shape[0]):
         for j in range(grid.shape[1]):
-            ax.text(j, i, f"{grid[i, j]:.0f}%", ha="center", va="center", color="w", fontsize=9)
+            ax.text(
+                j,
+                i,
+                f"{grid[i, j]:.0f}%",
+                ha="center",
+                va="center",
+                color="w",
+                fontsize=9,
+            )
     fig.colorbar(im, ax=ax, label="% in-band")
     ax.set_title("Scoring band accuracy (% in-band)")
     return _save(fig, "10_band_heatmap.png")
@@ -328,7 +351,9 @@ def fig11_retune_beforeafter() -> Path:
             ax.annotate(
                 f"{bar.get_height():.1f}%",
                 (bar.get_x() + bar.get_width() / 2, bar.get_height()),
-                ha="center", va="bottom", fontsize=8,
+                ha="center",
+                va="bottom",
+                fontsize=8,
             )
     ax.set_xticks(x)
     ax.set_xticklabels(["5_cat_100", "6_cat_100", "overall (480)"])
@@ -343,15 +368,22 @@ def fig07_frontier() -> Path:
     """Pareto latency-vs-accuracy — only if a real results JSON exists."""
     import json
 
-    candidates = list(ROOT.glob("research/**/*.json")) + list(ROOT.glob("**/frontier*.json"))
+    candidates = list(ROOT.glob("research/**/*.json")) + list(
+        ROOT.glob("**/frontier*.json")
+    )
     data = None
     for c in candidates:
         try:
             obj = json.loads(c.read_text())
         except Exception:
             continue
-        if isinstance(obj, dict) and obj and all(
-            isinstance(v, dict) and "AP" in v and "latency_ms" in v for v in obj.values()
+        if (
+            isinstance(obj, dict)
+            and obj
+            and all(
+                isinstance(v, dict) and "AP" in v and "latency_ms" in v
+                for v in obj.values()
+            )
         ):
             data = obj
             break
@@ -372,7 +404,9 @@ def fig07_frontier() -> Path:
 # ---------------------------------------------------------------------------
 def _box(ax, xy, w, h, text, fontsize=9):
     ax.add_patch(Rectangle(xy, w, h, fill=False))
-    ax.text(xy[0] + w / 2, xy[1] + h / 2, text, ha="center", va="center", fontsize=fontsize)
+    ax.text(
+        xy[0] + w / 2, xy[1] + h / 2, text, ha="center", va="center", fontsize=fontsize
+    )
 
 
 def _arrow(ax, p0, p1):
@@ -381,8 +415,12 @@ def _arrow(ax, p0, p1):
 
 def fig01_pipeline() -> Path:
     stages = [
-        "Camera", "YOLOX-m\n(detect)", "crop", "RTMPose-m",
-        "COCO-17\nkeypoints", "measure",
+        "Camera",
+        "YOLOX-m\n(detect)",
+        "crop",
+        "RTMPose-m",
+        "COCO-17\nkeypoints",
+        "measure",
     ]
     fig, ax = plt.subplots(figsize=(11, 2.6))
     w, h, gap, y = 1.5, 1.0, 0.5, 0.0
@@ -425,23 +463,40 @@ def fig05_angles() -> Path:
     # (a) atan2 single-vector: nose -> mid-shoulder vs vertical
     ax.plot([mid_sh[0], nose[0]], [mid_sh[1], nose[1]], "-", color="black")
     ax.plot([mid_sh[0], mid_sh[0]], [mid_sh[1], mid_sh[1] + 1.2], "--", color="black")
-    ax.annotate("(a) head tilt\natan2(lateral, up)", (nose[0], nose[1]),
-                (nose[0] - 3.2, nose[1] + 0.6), fontsize=9,
-                arrowprops=dict(arrowstyle="->"))
+    ax.annotate(
+        "(a) head tilt\natan2(lateral, up)",
+        (nose[0], nose[1]),
+        (nose[0] - 3.2, nose[1] + 0.6),
+        fontsize=9,
+        arrowprops=dict(arrowstyle="->"),
+    )
 
     # (b) arccos 3-point at the right elbow, draw an arc
     v1 = r_sh - r_el
     v2 = r_wr - r_el
     a1 = np.degrees(np.arctan2(v1[1], v1[0]))
     a2 = np.degrees(np.arctan2(v2[1], v2[0]))
-    arc = Arc((float(r_el[0]), float(r_el[1])), 1.2, 1.2, angle=0, theta1=min(a1, a2), theta2=max(a1, a2))
+    arc = Arc(
+        (float(r_el[0]), float(r_el[1])),
+        1.2,
+        1.2,
+        angle=0,
+        theta1=min(a1, a2),
+        theta2=max(a1, a2),
+    )
     ax.add_patch(arc)
-    ax.annotate("(b) elbow\narccos(sh, el, wr)", (r_el[0], r_el[1]),
-                (r_el[0] + 0.4, r_el[1] - 1.1), fontsize=9,
-                arrowprops=dict(arrowstyle="->"))
+    ax.annotate(
+        "(b) elbow\narccos(sh, el, wr)",
+        (r_el[0], r_el[1]),
+        (r_el[0] + 0.4, r_el[1] - 1.1),
+        fontsize=9,
+        arrowprops=dict(arrowstyle="->"),
+    )
 
     # (c) normalized ratio: ear-shoulder offset / shoulder width
-    ax.annotate("", (l_ear[0], 3.55), (l_sh[0], 3.55), arrowprops=dict(arrowstyle="<->"))
+    ax.annotate(
+        "", (l_ear[0], 3.55), (l_sh[0], 3.55), arrowprops=dict(arrowstyle="<->")
+    )
     ax.annotate("", (l_sh[0], 1.6), (r_sh[0], 1.6), arrowprops=dict(arrowstyle="<->"))
     ax.text(-0.85, 3.7, "ear-sh offset", fontsize=8, ha="center")
     ax.text(0, 1.45, "shoulder width", fontsize=8, ha="center", va="top")
@@ -475,25 +530,42 @@ def fig09_fsm() -> Path:
     def edge(a, b, label, dy=0.0):
         (xa, ya), (xb, yb) = pos[a], pos[b]
         _arrow(ax, (xa + w, ya + h / 2 + dy), (xb, yb + h / 2 + dy))
-        ax.text((xa + w + xb) / 2, (ya + yb) / 2 + h / 2 + dy + 0.12, label,
-                ha="center", fontsize=7)
+        ax.text(
+            (xa + w + xb) / 2,
+            (ya + yb) / 2 + h / 2 + dy + 0.12,
+            label,
+            ha="center",
+            fontsize=7,
+        )
 
     edge("IDLE", "ENTERING", "in target")
     edge("ENTERING", "HOLDING", "stable >= window")
     edge("HOLDING", "COMPLETE", "duration met")
     # ENTERING -> IDLE (lost target), drawn below
-    _arrow(ax, (pos["ENTERING"][0], pos["ENTERING"][1] + 0.15),
-           (pos["IDLE"][0] + w, pos["IDLE"][1] + 0.15))
+    _arrow(
+        ax,
+        (pos["ENTERING"][0], pos["ENTERING"][1] + 0.15),
+        (pos["IDLE"][0] + w, pos["IDLE"][1] + 0.15),
+    )
     ax.text(1.9, 1.75, "lost", ha="center", fontsize=7)
     # HOLDING <-> DRIFTED and DRIFTED -> ENTERING
-    _arrow(ax, (pos["HOLDING"][0] + w / 2, pos["HOLDING"][1]),
-           (pos["DRIFTED"][0] + w / 2, pos["DRIFTED"][1] + h))
+    _arrow(
+        ax,
+        (pos["HOLDING"][0] + w / 2, pos["HOLDING"][1]),
+        (pos["DRIFTED"][0] + w / 2, pos["DRIFTED"][1] + h),
+    )
     ax.text(6.5, 1.2, "drift", fontsize=7)
-    _arrow(ax, (pos["DRIFTED"][0] + w / 3, pos["DRIFTED"][1] + h),
-           (pos["HOLDING"][0] + w / 3, pos["HOLDING"][1]))
+    _arrow(
+        ax,
+        (pos["DRIFTED"][0] + w / 3, pos["DRIFTED"][1] + h),
+        (pos["HOLDING"][0] + w / 3, pos["HOLDING"][1]),
+    )
     ax.text(5.4, 1.2, "regain", fontsize=7, ha="right")
-    _arrow(ax, (pos["DRIFTED"][0], pos["DRIFTED"][1] + h / 2),
-           (pos["ENTERING"][0] + w / 2, pos["ENTERING"][1]))
+    _arrow(
+        ax,
+        (pos["DRIFTED"][0], pos["DRIFTED"][1] + h / 2),
+        (pos["ENTERING"][0] + w / 2, pos["ENTERING"][1]),
+    )
     ax.text(3.9, 0.8, "past grace", fontsize=7)
 
     ax.set_xlim(0, 10)

@@ -2,6 +2,7 @@
 quantize/ptq_coreml.py after export. Usage:
   uv run python -m compression.eval.benchmark --ckpt models/compression/checkpoints/student_final.pt
 """
+
 import argparse
 import time
 import os
@@ -27,8 +28,13 @@ def benchmark(ckpt: str, iters: int = 100) -> dict:
         if dev == "mps":
             torch.mps.synchronize()
         dt = (time.perf_counter() - t0) / iters
-    return {"device": dev, "params": params, "ckpt_size_mb": round(size_mb, 2),
-            "latency_ms": round(dt * 1000, 2), "fps": round(1.0 / dt, 1)}
+    return {
+        "device": dev,
+        "params": params,
+        "ckpt_size_mb": round(size_mb, 2),
+        "latency_ms": round(dt * 1000, 2),
+        "fps": round(1.0 / dt, 1),
+    }
 
 
 if __name__ == "__main__":

@@ -36,7 +36,6 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -44,12 +43,12 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from analysis.angles import (  # noqa: E402
-    NOSE,
+from analysis.angles import (
     L_ANKLE,
     L_HIP,
     L_KNEE,
     L_SHOULDER,
+    NOSE,
     R_ANKLE,
     R_HIP,
     R_KNEE,
@@ -60,12 +59,12 @@ from analysis.angles import (  # noqa: E402
     neck_flexion_2d,
     shoulder_elevation_asymmetry_2d,
 )
-from analysis.angles_3d import head_lateral_tilt_3d  # noqa: E402
-from analysis.camera_view import classify_view  # noqa: E402
-from camera import build_capture  # noqa: E402
-from exercises.neck_stretch import NeckStretchLeft  # noqa: E402
-from pose2d import Pose2D  # noqa: E402
-from render import SKELETON  # noqa: E402
+from analysis.angles_3d import head_lateral_tilt_3d
+from analysis.camera_view import classify_view
+from camera import build_capture
+from exercises.neck_stretch import NeckStretchLeft
+from pose2d import Pose2D
+from render import SKELETON
 
 CAM_WIDTH = 640
 CAM_HEIGHT = 480
@@ -273,7 +272,7 @@ def _h36m_joint_confidences(scores: np.ndarray) -> np.ndarray:
 
 def _render_rig_3d(
     panel: np.ndarray,
-    rig: Optional[np.ndarray],
+    rig: np.ndarray | None,
     box: tuple[int, int, int, int],
     joint_conf: np.ndarray,
     threshold: float = JOINT_VISIBILITY_THRESHOLD,
@@ -418,9 +417,9 @@ def run(argv=None) -> None:
     cam = build_capture(args.source, args.url, width=CAM_WIDTH, height=CAM_HEIGHT)
     cam.start()
 
-    last_rig_3d: Optional[np.ndarray] = None
-    last_kps: Optional[np.ndarray] = None
-    last_scores: Optional[np.ndarray] = None
+    last_rig_3d: np.ndarray | None = None
+    last_kps: np.ndarray | None = None
+    last_scores: np.ndarray | None = None
     last_processed_ts = -1.0
     last_lift_ts = 0.0
 
@@ -442,8 +441,8 @@ def run(argv=None) -> None:
     # and `last_save_msg`/`last_save_ts` drive a brief confirmation toast.
     SAVE_DELAY_S = 3.0
     save_count = 0
-    pending_save_ts: Optional[float] = None
-    last_save_msg: Optional[str] = None
+    pending_save_ts: float | None = None
+    last_save_msg: str | None = None
     last_save_ts = 0.0
 
     window_name = "test_2D_3D"

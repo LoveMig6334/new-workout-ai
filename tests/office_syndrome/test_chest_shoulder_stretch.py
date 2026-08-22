@@ -14,8 +14,11 @@ def _frame(shoulder_width_px):
     kps[6] = (200.0 + shoulder_width_px / 2.0, 200.0)  # R_shoulder
     scores = np.ones(17, dtype=np.float32)
     return PoseFrame(
-        timestamp=0.0, keypoints_2d=kps, scores=scores,
-        frame_shape=(720, 1280), keypoints_3d=None,
+        timestamp=0.0,
+        keypoints_2d=kps,
+        scores=scores,
+        frame_shape=(720, 1280),
+        keypoints_3d=None,
     )
 
 

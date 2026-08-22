@@ -5,6 +5,7 @@ re-verified against the teacher's real ONNX output shapes in
 export_softlabels.py (which asserts on mismatch) so they can never drift
 silently.
 """
+
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -31,5 +32,5 @@ CHECKPOINT_DIR = MODELS_DIR / "compression" / "checkpoints"
 COCO_ROOT = PROJECT_ROOT / "data" / "coco"  # images + annotations live here
 
 # Student defaults (overridable on the train.py CLI).
-STUDENT_WIDTH = 0.33   # backbone channel multiplier vs the reference
-STUDENT_DEPTH = 0.33   # backbone block-count multiplier
+STUDENT_WIDTH = 0.33  # backbone channel multiplier vs the reference
+STUDENT_DEPTH = 0.33  # backbone block-count multiplier

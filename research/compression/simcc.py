@@ -4,6 +4,7 @@ Mirrors RTMPose's SimCC representation so teacher and student share one codec.
 encode_simcc produces Gaussian-smoothed soft labels for the GT loss; decode_simcc
 turns either GT targets or model logits into keypoints + a peak-value confidence.
 """
+
 import numpy as np
 from . import config
 
@@ -13,12 +14,14 @@ _SIGMA = 6.0  # in bin units; RTMPose-style smoothing
 def _gaussian_1d(num_bins: int, mu: np.ndarray, sigma: float) -> np.ndarray:
     """(K, num_bins) Gaussian centered at mu (in bins) for each of K keypoints."""
     x = np.arange(num_bins, dtype=np.float32)[None, :]  # (1, bins)
-    mu = mu[:, None]                                     # (K, 1)
-    g = np.exp(-((x - mu) ** 2) / (2.0 * sigma ** 2))
+    mu = mu[:, None]  # (K, 1)
+    g = np.exp(-((x - mu) ** 2) / (2.0 * sigma**2))
     return g.astype(np.float32)
 
 
-def encode_simcc(kps_input: np.ndarray, vis: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def encode_simcc(
+    kps_input: np.ndarray, vis: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """kps_input: (K, 2) in input space. vis: (K,) 0/1. Returns (sx (K,Xbins), sy (K,Ybins))."""
     mu_x = kps_input[:, 0] * config.SIMCC_SPLIT
     mu_y = kps_input[:, 1] * config.SIMCC_SPLIT

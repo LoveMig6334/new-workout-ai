@@ -3,6 +3,7 @@
 Reduce to K channels, flatten the spatial map per keypoint, then two linear
 classifiers (shared across keypoints) to the x/y bin axes.
 """
+
 import torch.nn as nn
 
 
@@ -17,8 +18,8 @@ class SimCCHead(nn.Module):
 
     def forward(self, feat):
         b = feat.shape[0]
-        x = self.reduce(feat)                      # (B, K, h, w)
-        x = x.flatten(2)                           # (B, K, h*w)
-        sx = self.x_fc(x)                          # (B, K, x_bins)
-        sy = self.y_fc(x)                          # (B, K, y_bins)
+        x = self.reduce(feat)  # (B, K, h, w)
+        x = x.flatten(2)  # (B, K, h*w)
+        sx = self.x_fc(x)  # (B, K, x_bins)
+        sy = self.y_fc(x)  # (B, K, y_bins)
         return sx, sy

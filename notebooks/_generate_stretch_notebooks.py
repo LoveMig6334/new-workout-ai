@@ -145,7 +145,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 IMAGE_PATH = PROJECT_ROOT / "data" / "__IMAGE_REL__"
 assert IMAGE_PATH.exists(), f"missing image: {IMAGE_PATH} — drop a photo there first"'''
 
-CELL_LOAD = '''%matplotlib inline
+CELL_LOAD = """%matplotlib inline
 
 frame_bgr = cv2.imread(str(IMAGE_PATH))
 assert frame_bgr is not None, "cv2.imread returned None"
@@ -156,9 +156,9 @@ print(f"image: {W}x{H}")
 plt.figure(figsize=(8, 6))
 plt.imshow(frame_rgb)
 plt.axis("off")
-plt.show()'''
+plt.show()"""
 
-CELL_POSE2D = '''from pose2d import Pose2D
+CELL_POSE2D = """from pose2d import Pose2D
 from render import SKELETON  # COCO-17 bones
 
 # lightweight+CPU keeps the notebook dependency-light and matches the neck demo.
@@ -166,9 +166,9 @@ from render import SKELETON  # COCO-17 bones
 pose2d = Pose2D(device="cpu", mode="lightweight")
 kps_2d, scores = pose2d.infer(frame_bgr)
 print("kps:", kps_2d.shape, "scores:", scores.shape)
-print("mean score:", float(scores.mean()))'''
+print("mean score:", float(scores.mean()))"""
 
-CELL_OVERLAY = '''fig, ax = plt.subplots(figsize=(8, 6))
+CELL_OVERLAY = """fig, ax = plt.subplots(figsize=(8, 6))
 ax.imshow(frame_rgb)
 
 THRESH = 0.3
@@ -193,9 +193,9 @@ ax.scatter(
 )
 ax.set_title("RTMPose 2D keypoints (COCO-17)")
 ax.axis("off")
-plt.show()'''
+plt.show()"""
 
-CELL_LIFT3D = '''from pose3d import Pose3D, coco17_to_h36m17
+CELL_LIFT3D = """from pose3d import Pose3D, coco17_to_h36m17
 
 pose3d = Pose3D()  # auto-selects MPS on Apple Silicon
 
@@ -203,9 +203,9 @@ h36m = coco17_to_h36m17(kps_2d, scores)  # (17, 3) [x, y, score]
 window = np.stack([h36m] * pose3d.window_size, axis=0)  # (27, 17, 3)
 kps_3d = pose3d.infer(window, frame_h=H, frame_w=W)  # (17, 3)
 print("3D kps shape:", kps_3d.shape)
-print("(reminder: the 3D rig is VISUALIZATION ONLY; the score below uses 2D-direct)")'''
+print("(reminder: the 3D rig is VISUALIZATION ONLY; the score below uses 2D-direct)")"""
 
-CELL_PLOT3D = '''%matplotlib widget
+CELL_PLOT3D = """%matplotlib widget
 
 # H36M-17 bones (pelvis-rooted).
 H36M_SKELETON = [
@@ -237,9 +237,9 @@ ax.set_ylabel("Z (depth)")
 ax.set_zlabel("Y (up)")
 ax.view_init(elev=15, azim=-70)
 ax.set_title("MotionBERT-Lite 3D pose (H36M-17) — visualization only")
-plt.show()'''
+plt.show()"""
 
-CELL_MEASURE = '''import time
+CELL_MEASURE = """import time
 
 from analysis.types import PoseFrame
 from analysis.rules_hold import score_frame
@@ -266,9 +266,9 @@ for j in exercise.target.joints:
 print(f"\\nin_target: {in_target}")
 print(f"violations ({len(violations)}):")
 for v in violations:
-    print(f"  - {v.name} (sev {v.severity:.2f}): {v.detail_th}")'''
+    print(f"  - {v.name} (sev {v.severity:.2f}): {v.detail_th}")"""
 
-BASELINE_BLOCK = '''from calibration import BaselinePose
+BASELINE_BLOCK = """from calibration import BaselinePose
 
 # Chest & shoulder scoring needs a NEUTRAL shoulder width to compare against
 # (opening the chest widens apparent shoulder width). A single still has no
@@ -285,7 +285,7 @@ baseline = BaselinePose(
     sample_count=1,
     captured_ts=0.0,
 )
-'''
+"""
 
 CELL_LLM = '''import math
 import re
@@ -384,7 +384,7 @@ coach_text = generate_concise(coach, analysis, exercise)
 print(f"generated in {time.time() - t0:.1f}s\\n")
 print(coach_text)'''
 
-CELL_TTS = '''import os
+CELL_TTS = """import os
 import wave
 
 from dotenv import load_dotenv
@@ -433,11 +433,11 @@ with wave.open(str(wav_path), "wb") as wf:
     wf.setsampwidth(2)
     wf.setframerate(24000)
     wf.writeframes(pcm)
-print(f"\\nwrote {len(pcm)} bytes of PCM -> {wav_path}")'''
+print(f"\\nwrote {len(pcm)} bytes of PCM -> {wav_path}")"""
 
-CELL_PLAY = '''from IPython.display import Audio
+CELL_PLAY = """from IPython.display import Audio
 
-Audio(str(wav_path), autoplay=False)'''
+Audio(str(wav_path), autoplay=False)"""
 
 
 def build_notebook(cfg: dict) -> nbformat.NotebookNode:

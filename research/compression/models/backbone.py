@@ -3,6 +3,7 @@
 Five stages, each halving spatial resolution, channels scaled by `width`.
 Stem stride 2 + 4 stages stride 2 -> /32 total. Output is the last feature map.
 """
+
 import torch.nn as nn
 
 

@@ -36,8 +36,11 @@ def test_measure_returns_every_declared_joint_name():
     kps = np.zeros((17, 2), dtype=np.float32)
     scores = np.ones(17, dtype=np.float32)
     frame = PoseFrame(
-        timestamp=0.0, keypoints_2d=kps, scores=scores,
-        frame_shape=(720, 1280), keypoints_3d=None,
+        timestamp=0.0,
+        keypoints_2d=kps,
+        scores=scores,
+        frame_shape=(720, 1280),
+        keypoints_3d=None,
     )
     for key, ex in EXERCISES.items():
         measured = ex.measure(frame)

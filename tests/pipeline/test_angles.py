@@ -401,9 +401,9 @@ def test_wrist_extension_nan_when_side_missing():
 
 def _arm_kps(l_sh, r_sh, l_el):
     kps = np.zeros((17, 2), dtype=np.float32)
-    kps[5] = l_sh   # L_shoulder
-    kps[6] = r_sh   # R_shoulder
-    kps[7] = l_el   # L_elbow
+    kps[5] = l_sh  # L_shoulder
+    kps[6] = r_sh  # R_shoulder
+    kps[7] = l_el  # L_elbow
     scores = np.ones(17, dtype=np.float32)
     return kps, scores
 
@@ -429,7 +429,7 @@ def test_cross_body_adduction_nan_when_elbow_low_confidence():
 def _one_arm_kps(sh, el, wr, side="left"):
     kps = np.zeros((17, 2), dtype=np.float32)
     if side == "left":
-        kps[5], kps[7], kps[9] = sh, el, wr   # L_shoulder, L_elbow, L_wrist
+        kps[5], kps[7], kps[9] = sh, el, wr  # L_shoulder, L_elbow, L_wrist
     else:
         kps[6], kps[8], kps[10] = sh, el, wr  # R_shoulder, R_elbow, R_wrist
     scores = np.ones(17, dtype=np.float32)

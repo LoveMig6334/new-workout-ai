@@ -15,8 +15,11 @@ def _frame(sh, el, wr, side="left"):
         kps[6], kps[8], kps[10] = sh, el, wr
     scores = np.ones(17, dtype=np.float32)
     return PoseFrame(
-        timestamp=0.0, keypoints_2d=kps, scores=scores,
-        frame_shape=(720, 1280), keypoints_3d=None,
+        timestamp=0.0,
+        keypoints_2d=kps,
+        scores=scores,
+        frame_shape=(720, 1280),
+        keypoints_3d=None,
     )
 
 
@@ -64,5 +67,5 @@ def test_out_of_target_when_arm_sharply_bent():
 def test_front_and_back_share_metric_but_differ_in_text():
     fh, bh = FrontHandStretchLeft(), BackHandStretchLeft()
     f = _frame((100.0, 100.0), (200.0, 100.0), (300.0, 100.0), side="left")
-    assert fh.measure(f) == bh.measure(f)          # identical measurement
-    assert fh.display_th != bh.display_th           # different coaching text
+    assert fh.measure(f) == bh.measure(f)  # identical measurement
+    assert fh.display_th != bh.display_th  # different coaching text

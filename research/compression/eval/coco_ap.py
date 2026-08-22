@@ -3,6 +3,7 @@
 evaluate_predictions takes the GT ann file + a list of COCO-format keypoint
 predictions and returns the standard AP/AR summary dict.
 """
+
 from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
 
@@ -15,8 +16,12 @@ def evaluate_predictions(ann_file: str, predictions: list) -> dict:
     ev.accumulate()
     ev.summarize()
     s = ev.stats  # [AP, AP50, AP75, AP(M), AP(L), AR, AR50, AR75, AR(M), AR(L)]
-    return {"AP": float(s[0]), "AP50": float(s[1]), "AP75": float(s[2]),
-            "AR": float(s[5])}
+    return {
+        "AP": float(s[0]),
+        "AP50": float(s[1]),
+        "AP75": float(s[2]),
+        "AR": float(s[5]),
+    }
 
 
 import argparse
@@ -48,12 +53,24 @@ def run_val_ap(ckpt: str, limit: int = 0) -> dict:
             sy = torch.softmax(sy, dim=-1).cpu().numpy()
             kps_in, scores = decode_simcc(sx, sy)
             # input space -> image space
-            Minv = get_warp_matrix(s["meta"]["center"], s["meta"]["scale"],
-                                   (config.INPUT_W, config.INPUT_H), inverse=True)
+            Minv = get_warp_matrix(
+                s["meta"]["center"],
+                s["meta"]["scale"],
+                (config.INPUT_W, config.INPUT_H),
+                inverse=True,
+            )
             kps_img = warp_keypoints(kps_in[0], Minv)
-            flat = np.column_stack([kps_img[:, 0], kps_img[:, 1], scores[0]]).reshape(-1)
-            preds.append({"image_id": int(s["meta"]["image_id"]), "category_id": 1,
-                          "keypoints": flat.tolist(), "score": float(scores[0].mean())})
+            flat = np.column_stack([kps_img[:, 0], kps_img[:, 1], scores[0]]).reshape(
+                -1
+            )
+            preds.append(
+                {
+                    "image_id": int(s["meta"]["image_id"]),
+                    "category_id": 1,
+                    "keypoints": flat.tolist(),
+                    "score": float(scores[0].mean()),
+                }
+            )
     return evaluate_predictions(str(ann), preds)
 
 
