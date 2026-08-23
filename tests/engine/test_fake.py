@@ -107,3 +107,25 @@ def test_timeline_matches_the_configured_routine(tmp_path):
     assert [e.kind for e in engine.timeline()] == [
         "countdown", "hold", "transition", "countdown", "hold", "summary"
     ]
+
+
+def test_events_are_emitted_exactly_once_across_repeated_snapshots(tmp_path):
+    engine, clock = _engine(tmp_path)
+    engine.start()
+    engine.begin_routine()
+
+    # Advance in small increments across the countdown -> hold boundary
+    # (countdown_s=3), re-snapshotting after every step so the same timeline
+    # entries are re-scanned many times before and after the boundary.
+    for _ in range(20):
+        clock.advance(0.5)
+        engine.snapshot()
+
+    kinds = [e.kind for e in engine.events_since(0)]
+    assert kinds.count(EventKind.SET_STARTED.value) == 1
+
+    count_before = len(engine.events_since(0))
+    for _ in range(5):
+        engine.snapshot()
+    count_after = len(engine.events_since(0))
+    assert count_after == count_before
