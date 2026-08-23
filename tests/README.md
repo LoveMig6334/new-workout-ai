@@ -2,7 +2,7 @@
 
 Four sections, each runnable on its own with `uv run pytest tests/<section>`.
 
-## `tests/pipeline/` — shared pose pipeline (82 tests)
+## `tests/pipeline/` — shared pose pipeline (111 tests)
 
 The stages every exercise mode runs through. Owns:
 
@@ -19,7 +19,7 @@ The stages every exercise mode runs through. Owns:
 | `test_worker.py` | `feedback/worker.py` (`LLMWorker`, drop-stale + kwargs forwarding) |
 | `test_llm_smoke.py` | `feedback/llm.py` (gated on Qwen weights — covers `HoldAnalysis` payloads) |
 
-## `tests/office_syndrome/` — timed-hold stretches mode (47 tests)
+## `tests/office_syndrome/` — timed-hold stretches mode (98 tests)
 
 The active launcher mode. Owns the plug-in exercise architecture, per-user calibration, and the first registered exercise.
 
@@ -34,7 +34,7 @@ The active launcher mode. Owns the plug-in exercise architecture, per-user calib
 | `test_prompt_th.py` | `feedback/prompt_th.py` hold builders (`build_live_prompt`, `build_hold_summary_prompt`) |
 | `test_exercise_pipeline_smoke.py` | End-to-end: image → Pose2D → Pose3D → `NeckStretchLeft.measure` → `score_frame` (gated on RTMPose weights + `tests/fixtures/neck_stretch_left.jpg`) |
 
-## `tests/engine/` — headless pipeline engine
+## `tests/engine/` — headless pipeline engine (75 tests)
 
 `PipelineEngine` (`src/engine/engine.py`) is `src/app.py`'s old loop with every
 OpenCV GUI call removed and every piece of state published instead of drawn —
@@ -54,7 +54,7 @@ deps, so no weights are needed anywhere in this section.
 | `test_fake.py` | `engine/fake.py` (`FakeEngine`: same `PipelineEngine` surface, no weights, for UI rehearsal/tests) |
 | `test_engine.py` | `engine/engine.py` (`PipelineEngine` end-to-end against fake deps: load steps, routine loop, events, snapshots) |
 
-## `tests/webui/` — Streamlit dashboard
+## `tests/webui/` — Streamlit dashboard (62 tests)
 
 The consumer side: `main.py` launches `src/webui/app.py`, which polls a
 `PipelineEngine` (or `FakeEngine`, via `WORKOUT_UI_ENGINE=fake`) through
@@ -73,6 +73,7 @@ weights or a real camera.
 | `test_rig3d.py` | `webui/components/rig3d.py` (3D rig plot, confidence-gated bones) |
 | `test_timeline_panel.py` | `webui/components/timeline.py` (routine timeline figure + live event markers) |
 | `test_audio_panel.py` | `webui/components/audio_panel.py` (voice clip label formatting) |
+| `test_preflight.py` | `scripts/demo_check.py` (`preflight` rows, `format_rows` pass/fail rendering) |
 
 ## Shared fixtures
 

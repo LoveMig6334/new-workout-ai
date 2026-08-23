@@ -357,9 +357,15 @@ class FakeEngine:
         tol = 10.0
         if self._t0 is None or side is None:
             return 0.0, target, tol
-        # Ease into the target, then wobble slightly around it.
+        # Ease into the target, then wobble around it. Amplitude (12.0) is
+        # deliberately > tol (10.0) so the wobble leaves the tolerance band for
+        # part of each hold (~37% of each ~3.7s cycle, by construction below) —
+        # a presenter rehearsing on `WORKOUT_UI_ENGINE=fake` must see the
+        # amber/violation state, not just a permanently green one. Amplitude
+        # stays close to tol so the rig still spends most of the hold in-band,
+        # matching what a real hold looks like.
         elapsed = now - self._t0
-        wobble = math.sin(elapsed * 1.7) * 6.0
+        wobble = math.sin(elapsed * 1.7) * 12.0
         return target + wobble, target, tol
 
     def _score(self, set_index: int) -> int:

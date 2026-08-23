@@ -9,7 +9,7 @@ MODELS_DIR = PROJECT_ROOT / "models"
 
 def download_rtmpose():
     """Pre-warm rtmlib's RTMPose-l download by instantiating it once."""
-    print("[1/3] Downloading RTMPose-l via rtmlib...")
+    print("[1/4] Downloading RTMPose-l via rtmlib...")
     import rtmlib.tools.file as _rtmlib_file
 
     hub = MODELS_DIR / "rtmlib_cache" / "hub"
@@ -21,7 +21,7 @@ def download_rtmpose():
 
 
 def download_motionbert():
-    print("[2/3] Downloading MotionBERT checkpoint...")
+    print("[2/4] Downloading MotionBERT checkpoint...")
     from huggingface_hub import hf_hub_download
 
     target_dir = MODELS_DIR / "motionbert"

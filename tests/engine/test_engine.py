@@ -34,6 +34,21 @@ class _FakeCapture:
         self.started = False
 
 
+class _LosingCapture(_FakeCapture):
+    """Like _FakeCapture, but starts returning None (as a real capture does on
+    a 2s read timeout) once `lose` is set — simulating a camera unplugged or a
+    dropped IP-webcam connection mid-routine."""
+
+    def __init__(self):
+        super().__init__()
+        self.lose = threading.Event()
+
+    def read_latest_with_ts(self, timeout=1.0):
+        if self.lose.is_set():
+            return None
+        return super().read_latest_with_ts(timeout=timeout)
+
+
 class _FakePose2D:
     """Returns a front-facing, well-scored pose tilted to the LEFT target.
 
@@ -350,3 +365,86 @@ def test_tts_events_are_emitted_at_play_time_not_precache_time(tmp_path):
     saved = [e for e in engine.events_since(0) if e.kind == EventKind.AUDIO_SAVED.value]
     cue_paths = [e.data["path"] for e in saved if e.data["kind"] == "cue"]
     assert any(p.endswith("_cue_count_3.wav") for p in cue_paths), cue_paths
+
+
+def test_a_failed_model_load_lands_in_error_with_an_actionable_message(tmp_path):
+    deps = _deps()
+    broken = EngineDeps(
+        make_capture=deps.make_capture,
+        make_pose2d=lambda: (_ for _ in ()).throw(RuntimeError("no ONNX weights")),
+        make_pose3d=deps.make_pose3d,
+        make_llm=deps.make_llm,
+        make_tts=deps.make_tts,
+        audio_player=deps.audio_player,
+        encoder=deps.encoder,
+    )
+    engine = PipelineEngine(_fast_config(tmp_path), deps=broken)
+    engine.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().status != "error":
+            time.sleep(0.02)
+        snap = engine.snapshot()
+        assert snap.status == "error"
+        assert "pose2d" in snap.error
+        assert "download_models" in snap.error  # tells the presenter what to do
+        step = next(s for s in snap.loading if s.name == "pose2d")
+        assert step.status == "failed"
+    finally:
+        engine.stop()
+
+
+def test_an_unavailable_3d_lifter_does_not_stop_the_routine(tmp_path):
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().status != "ready":
+            time.sleep(0.02)
+        engine.begin_routine()
+        snap = _run_to_completion(engine)
+        assert snap.status == "finished"
+        assert snap.pose.rig_3d is None
+    finally:
+        engine.stop()
+
+
+def test_losing_the_camera_mid_loop_lands_in_error(tmp_path):
+    """A camera unplugged (or an IP-webcam feed dropping) mid-routine is a
+    realistic on-stage failure. The loop's read_latest_with_ts(timeout=2.0)
+    returning None must land the engine in status=error with a CAMERA_LOST
+    event, not hang or crash the pipeline thread."""
+    cap = _LosingCapture()
+    deps = _deps(make_capture=lambda cfg: cap)
+    engine = PipelineEngine(_fast_config(tmp_path), deps=deps)
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().status != "running":
+            time.sleep(0.02)
+        assert engine.snapshot().status == "running"
+
+        cap.lose.set()
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().status != "error":
+            time.sleep(0.02)
+        snap = engine.snapshot()
+        assert snap.status == "error"
+        assert "camera" in snap.error.lower()
+        kinds = [e.kind for e in engine.events_since(0)]
+        assert EventKind.CAMERA_LOST.value in kinds
+    finally:
+        engine.stop()
+
+
+def test_stop_before_start_is_safe_and_idempotent(tmp_path):
+    """A presenter double-clicking ■ Stop (or the UI calling release_engine()
+    on an engine that never got to start()) must not raise or hang."""
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.stop()
+    engine.stop()
+    assert engine.snapshot().status == "stopped"
+    assert engine._thread is None

@@ -114,6 +114,33 @@ def test_timeline_matches_the_configured_routine(tmp_path):
     ]
 
 
+def test_wobble_leaves_the_tolerance_band_during_a_hold(tmp_path):
+    """The fake's simulated tilt must sometimes drift outside its tolerance
+    band during a hold, so `WORKOUT_UI_ENGINE=fake` rehearsal can show the
+    amber/violation state the rule base produces — not just green. Pinned
+    against the injected clock so it stays deterministic."""
+    engine, clock = _engine(tmp_path)
+    engine.start()
+    engine.begin_routine()
+    clock.advance(4.0)  # past countdown_s=3, into the first hold
+    assert engine.snapshot().routine.phase == "hold"
+
+    saw_violation = False
+    saw_in_target = False
+    for _ in range(200):
+        clock.advance(0.05)
+        snap = engine.snapshot()
+        if snap.routine.phase != "hold":
+            break
+        if snap.scoring.violations:
+            saw_violation = True
+        if snap.scoring.in_target:
+            saw_in_target = True
+
+    assert saw_violation, "fake wobble never left the tolerance band during a hold"
+    assert saw_in_target, "fake wobble never re-entered the tolerance band either"
+
+
 def test_events_are_emitted_exactly_once_across_repeated_snapshots(tmp_path):
     engine, clock = _engine(tmp_path)
     engine.start()

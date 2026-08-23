@@ -193,7 +193,17 @@ def render_status() -> None:
                 st.write(f"{icon} **{step.name}** — {step.status} {step.detail}")
 
     if snap is not None and snap.error:
-        st.error(snap.error)
+        st.error(snap.error, icon="🚨")
+        failed = [s for s in snap.loading if s.status == "failed"]
+        if failed:
+            st.caption(
+                "Failed stages: "
+                + ", ".join(f"**{s.name}** ({s.detail})" for s in failed)
+            )
+        st.caption(
+            "Rehearsal fallback: stop the app and relaunch with "
+            "`WORKOUT_UI_ENGINE=fake uv run python main.py`."
+        )
 
     # The Start button's `disabled` flag lives outside this fragment; rerun the
     # whole page once when loading finishes so it re-enables.

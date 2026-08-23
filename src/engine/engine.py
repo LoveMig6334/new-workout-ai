@@ -94,6 +94,24 @@ CUE_PHRASES = {
 SUPPORTED_EXERCISES = ("neck_stretch",)
 
 
+class EngineStartupError(RuntimeError):
+    """A stage could not start. Carries a hint the presenter can act on."""
+
+
+_STARTUP_HINTS = {
+    "camera": "check the camera is not in use by another app; with the `ip` "
+    "source selected in the control bar, confirm the phone URL opens in a browser",
+    "pose2d": "run `uv run python scripts/download_models.py` to fetch the "
+    "RTMPose/YOLOX ONNX weights",
+    "pose3d": "re-clone MotionBERT into vendor/motionbert (visualization only; "
+    "the demo runs without it)",
+    "llm": "run `uv run python scripts/download_models.py` to fetch "
+    "models/qwen3_5_4b_mxfp4",
+    "tts": "run `uv run python scripts/download_models.py` to fetch "
+    "models/voxcpm2/8bit, or switch the Voice selector to `gemini`",
+}
+
+
 @dataclass(frozen=True)
 class EngineConfig:
     source: str = "webcam"
@@ -313,6 +331,22 @@ class PipelineEngine:
             for s in self._load_steps
         ]
 
+    def _stage(self, name: str, fn):
+        """Run one load stage, attributing a failure to its step and turning it
+        into an actionable EngineStartupError. `pose3d` does not use this — it
+        degrades to `failed` without raising, since the demo runs without it."""
+        self._set_step(name, "loading")
+        self._publish_idle()
+        try:
+            result = fn()
+        except Exception as exc:
+            self._set_step(name, "failed", str(exc))
+            self._publish_idle()
+            raise EngineStartupError(
+                f"{name} failed to load: {exc}. Hint: {_STARTUP_HINTS[name]}"
+            ) from exc
+        return result
+
     def _run(self) -> None:
         try:
             self._load()
@@ -346,10 +380,12 @@ class PipelineEngine:
         self._status = "loading"
         self._publish_idle()
 
-        self._set_step("camera", "loading")
-        self._publish_idle()
-        self._cap = self._deps.make_capture(self.config)
-        self._cap.start()
+        def _open_camera():
+            cap = self._deps.make_capture(self.config)
+            cap.start()
+            return cap
+
+        self._cap = self._stage("camera", _open_camera)
         self._set_step("camera", "ok", self.config.url or "device 0")
         self._events.append(
             EventKind.CAMERA_CONNECTED, STAGE_CAMERA, self.config.source
@@ -358,9 +394,7 @@ class PipelineEngine:
         if self._aborted():
             return
 
-        self._set_step("pose2d", "loading")
-        self._publish_idle()
-        self._pose = self._deps.make_pose2d()
+        self._pose = self._stage("pose2d", self._deps.make_pose2d)
         self._set_step("pose2d", "ok", "RTMPose-m + YOLOX-m (CoreML)")
         self._publish_idle()
         if self._aborted():
@@ -382,10 +416,12 @@ class PipelineEngine:
         if self._aborted():
             return
 
-        self._set_step("llm", "loading")
-        self._publish_idle()
-        llm = self._deps.make_llm()
-        llm.warmup()
+        def _make_llm():
+            llm = self._deps.make_llm()
+            llm.warmup()
+            return llm
+
+        llm = self._stage("llm", _make_llm)
         if self._aborted():
             return
         self._llm_worker = LLMWorker(_TimedLLM(llm, self._on_llm_result))
@@ -395,17 +431,19 @@ class PipelineEngine:
         if self._aborted():
             return
 
-        self._set_step("tts", "loading")
-        self._publish_idle()
-        from feedback.tts import TTSWorker
+        def _make_tts_worker():
+            from feedback.tts import TTSWorker
 
-        tts_worker = TTSWorker(
-            self._deps.make_tts(self.config),
-            on_clip=self._on_clip,
-            player=self._deps.audio_player,
-            on_play=self._on_play,
-        )
-        tts_worker.precache(CUE_PHRASES)
+            tts_worker = TTSWorker(
+                self._deps.make_tts(self.config),
+                on_clip=self._on_clip,
+                player=self._deps.audio_player,
+                on_play=self._on_play,
+            )
+            tts_worker.precache(CUE_PHRASES)
+            return tts_worker
+
+        tts_worker = self._stage("tts", _make_tts_worker)
         if self._aborted():
             return
         self._tts_worker = tts_worker
