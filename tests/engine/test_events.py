@@ -67,3 +67,20 @@ def test_writes_jsonl_sink_when_path_given(tmp_path):
     lines = path.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 2
     assert json.loads(lines[1])["kind"] == "routine_complete"
+
+
+def test_lazy_origin_first_append_adopts_timestamp():
+    log = EventLog()  # no origin
+    first = log.append(EventKind.SESSION_START, STAGE_ROUTINE, "start", ts=1000.0)
+    assert first.elapsed_s == 0.0
+    second = log.append(EventKind.COUNTDOWN, STAGE_ROUTINE, "go", ts=1002.5)
+    assert second.elapsed_s == 2.5
+
+
+def test_set_origin_updates_future_elapsed():
+    log = EventLog(origin=100.0)
+    first = log.append(EventKind.COUNTDOWN, STAGE_ROUTINE, "3", ts=105.0)
+    assert first.elapsed_s == 5.0
+    log.set_origin(200.0)
+    second = log.append(EventKind.COUNTDOWN, STAGE_ROUTINE, "2", ts=203.0)
+    assert second.elapsed_s == 3.0
