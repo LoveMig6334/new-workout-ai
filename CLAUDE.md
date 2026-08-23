@@ -4,14 +4,39 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Real-time webcam-based form coach for macOS Apple Silicon. Streams from the webcam, runs 2D pose → **2D-direct angle measurement** → rule-based form analysis, and produces Thai-language coaching feedback from an on-device VLM. A 3D lift (MotionBERT-Lite) still runs for the on-screen rig, but is **visualization-only** — see "2D-direct measurement" below for why the measurements no longer come from the 3D pose.
+Real-time webcam-based form coach for macOS Apple Silicon. The entry point is a
+**Streamlit dashboard** (`main.py` → `src/webui/app.py`): the whole pipeline runs
+headless on a daemon thread inside `PipelineEngine` (`src/engine/engine.py`), and
+the dashboard is a read-only consumer that polls it. Per frame the pipeline runs
+2D pose → **2D-direct angle measurement** → rule-based form analysis, and
+produces Thai-language coaching feedback from an on-device VLM. A 3D lift
+(MotionBERT-Lite) still runs for the on-screen rig, but is
+**visualization-only** — see "2D-direct measurement" below for why the
+measurements no longer come from the 3D pose.
 
-**Two exercise modes coexist in the codebase:**
+There is one exercise mode: the guided neck-stretch routine. `PipelineEngine`
+loads pose + LLM + TTS once, then drives the routine with `RoutineFSM`
+(`src/routine.py`): SETUP (dashboard's ▶ Start button) → POSITIONING (3s
+clean-frame window doubles as calibration) → COUNTDOWN (3·2·1 + spoken side cue)
+→ HOLD (fixed 25s wall-clock; form measured per frame via 2D-direct tilt +
+`score_frame`) → TRANSITION → repeat for 4 alternating sides (left, right, left,
+right) → SUMMARY. Per-set scoring reuses `rules_hold.py` (`score_frame` per frame
++ `score_hold` at set end) + `NeckStretchLeft`/`NeckStretchRight` exercise data;
+the engine accumulates in-target time and counts drift edges directly rather than
+driving `HoldFSM` (the fixed-wall-clock set makes its IDLE→…→COMPLETE lifecycle
+unnecessary). Audio is spoken Thai via `feedback/voxcpm_tts.py` (`VoxCPMTTS`,
+on-device VoxCPM2 — the default; `GeminiTTS` via the dashboard's Voice picker;
+macOS `say` as the last-resort fallback for both), played by `TTSWorker`. The
+3D rig is visualization-only, rendered by `webui/components/rig3d.py`. Design
+spec: `docs/superpowers/specs/2026-05-23-neck-stretch-realtime-demo-design.md`;
+plan: `docs/superpowers/plans/2026-05-23-neck-stretch-realtime-demo.md`. The
+dashboard cutover itself is specced in
+`docs/superpowers/specs/2026-08-23-streamlit-demo-dashboard-design.md` (impl
+plan: `docs/superpowers/plans/2026-08-23-streamlit-demo-dashboard.md`).
 
-- **Guided neck-stretch routine (current entry point)** — `app.run()` loads pose + LLM + TTS once, then loops `choose_routine()` → `run_neck_stretch_routine()`. The routine is driven by `RoutineFSM` (`src/routine.py`): SETUP (clickable Start) → POSITIONING (humanoid outline; 3s clean-frame window doubles as calibration) → COUNTDOWN (3·2·1 + spoken side cue) → HOLD (fixed 25s wall-clock; form measured per frame via 2D-direct tilt + `score_frame`) → TRANSITION → repeat for 4 alternating sides (left, right, left, right) → SUMMARY. Per-set scoring reuses `rules_hold.py` (`score_frame` per frame + `score_hold` at set end) + `NeckStretchLeft`/`NeckStretchRight` exercise data; the app accumulates in-target time and counts drift edges directly rather than driving `HoldFSM` (the fixed-wall-clock set makes its IDLE→…→COMPLETE lifecycle unnecessary). Audio is spoken Thai via `feedback/voxcpm_tts.py` (`VoxCPMTTS`, on-device VoxCPM2 — the default; `GeminiTTS` via `--tts gemini`; macOS `say` as the last-resort fallback for both), played by `TTSWorker`. Screens are drawn by `src/screens.py`. The 3D rig is not used in this demo. Design spec: `docs/superpowers/specs/2026-05-23-neck-stretch-realtime-demo-design.md`; plan: `docs/superpowers/plans/2026-05-23-neck-stretch-realtime-demo.md`.
-- **Squat coaching (rep-based, preserved)** — original `SquatFSM` (STANDING → DESCENT → BOTTOM → ASCENT) + `analysis/rules_squat.py::score_rep`. LLM fires on rep completion. The code is intact and the tests still cover it, but **`main.py` no longer routes to it** — the squat flow is parked while the stretch slice is in active development. To re-expose squats from the entry point, register a squat-shaped `Exercise` (or add a CLI flag in `app.run`).
-
-Weights (Qwen, MotionBERT, RTMPose) are loaded once and reused across all sets and routine loops. Spec for the office-syndrome stretch architecture: `docs/superpowers/specs/2026-05-22-office-syndrome-stretches-design.md`.
+Weights (Qwen, MotionBERT, RTMPose) are loaded once by `PipelineEngine` and
+reused across all sets and routine loops. Spec for the office-syndrome stretch
+architecture: `docs/superpowers/specs/2026-05-22-office-syndrome-stretches-design.md`.
 
 ## Commands
 
@@ -20,44 +45,62 @@ This project uses `uv` (Python 3.12) — always invoke Python via `uv run`.
 ```bash
 uv sync --all-extras                          # install + dev deps
 uv run python scripts/download_models.py      # one-time, ~6 GB into ./models/
-uv run python main.py                         # guided neck-stretch routine: Start screen → positioning/calibration → 4×25s alternating holds with spoken Thai cues → summary; q/Esc quits
-uv run python main.py --source ip --url http://<phone-ip>:8080/video   # same routine, frames from an Android IP Webcam app over the LAN
+uv run python main.py                         # launches Streamlit: dashboard at http://localhost:8501 — pick webcam/ip, ▶ Start, 4x25s alternating holds with spoken Thai cues → summary
+uv run streamlit run src/webui/app.py         # equivalent to `uv run python main.py`, without going through the launcher wrapper
+WORKOUT_UI_ENGINE=fake uv run python main.py  # rehearse the dashboard with FakeEngine — no camera, no models
 uv run python -m camera --url http://<phone-ip>:8080/video             # standalone IP webcam preview (verify the phone stream first)
 
-uv run python main.py --tts gemini            # same routine, old Google TTS engine instead of on-device VoxCPM2
 uv run python scripts/bench_voxcpm.py         # TTS throughput on the demo's real Thai phrases (x-realtime + time-to-first-audio)
 uv run python scripts/design_voice.py         # audition energetic Thai coach voices -> voices/auditions/*.wav
 uv run python scripts/design_voice.py --promote bright_female_coach_take2   # freeze the winner as voices/coach.wav
 
-uv run python src/test_2D_3D.py               # 3-panel diagnostic: camera / 2D pose + metrics / 3D rig — live, with per-stage profiling + 2D cookbook + camera-view label (mirrored display)
 uv run python scripts/profile_pipeline.py     # headless per-stage timing harness (CPU%, ms/stage); flags: --onnx-threads, --pose-stride, --output
+uv run python scripts/demo_check.py           # end-to-end smoke check of the dashboard entry point (Task 16)
 
-uv run pytest                                 # run full test suite (169)
-uv run pytest tests/office_syndrome           # single section (pipeline / squat / office_syndrome)
+uv run pytest                                 # run full test suite (350)
+uv run pytest tests/office_syndrome           # single section (pipeline / office_syndrome / engine / webui)
 uv run pytest tests/pipeline/test_angles.py   # single file
 uv run pytest -k "not smoke"                  # skip everything that loads heavy weights
 uv run ruff check                             # lint
 uv run ruff format                            # format
 ```
 
-`pytest.ini_options` sets `pythonpath = ["src"]`, so tests import as `from analysis.* import ...`, `from feedback.* import ...`, `from app import ...`, etc. without an editable install.
+`pytest.ini_options` sets `pythonpath = ["src"]`, so tests import as `from analysis.* import ...`, `from feedback.* import ...`, `from engine.* import ...`, etc. without an editable install.
 
 ## Architecture
 
-Single-process pipeline driven by `src/app.py::run()`. Top-level `run()` loads pose + LLM + TTS weights once, then loops: `choose_routine()` (launcher) → `run_neck_stretch_routine()` (guided multi-set routine) → repeat.
+Two layers. `src/engine/engine.py::PipelineEngine` owns the whole pipeline —
+camera, models, `RoutineFSM`, scoring accumulation, the LLM worker and the TTS
+worker — running on its own daemon thread; it never touches Streamlit. `src/webui/`
+is a read-only consumer: `main.py` launches `streamlit run src/webui/app.py`,
+which builds (or reuses, via `st.cache_resource`) a `PipelineEngine` and polls it
+from `st.fragment`-decorated panels on independent timers (camera/pose 0.3s,
+scoring 0.5s, feedback 0.75s, the Log page's event stream 1s, etc. — a measured rerun budget, see the dashboard spec) — see `src/webui/pages/`
+and `src/webui/components/`. The engine publishes three things the UI reads under
+a lock: an immutable `EngineSnapshot` (`engine/state.py` — one sub-dataclass per
+stage: `CameraStage`, `PoseStage`, `ScoringStage`, `LLMStage`, `VoiceStage`,
+`RoutineStage`; frames cross as pre-encoded JPEG bytes so the UI never imports
+OpenCV), an append-only `EventLog` (`engine/events.py`, sequence-numbered so the
+UI can poll `events_since(seq)`), and a `MetricSeries` (`engine/state.py`, a
+bounded ring buffer feeding the Log page's angle-history chart and
+`metrics.csv`). `EngineConfig` is built from the dashboard's control-bar
+widgets (source, IP url, TTS engine, exercise). Setting `WORKOUT_UI_ENGINE=fake`
+swaps in `engine/fake.py::FakeEngine` — the same public surface, no weights, no
+camera — for UI tests and rehearsal.
 
 ### Neck-stretch demo flow (current entry point)
 
-`app.run()` loads pose + LLM + TTS weights once, then loops `choose_routine()` →
-`run_neck_stretch_routine()`. The routine is driven by the pure `RoutineFSM`
-(`src/routine.py`): SETUP (clickable Start) → POSITIONING (humanoid outline; the
-3s clean-frame window doubles as calibration) → COUNTDOWN (3·2·1 + side cue) →
-HOLD (fixed 25s wall-clock; form measured per frame via the 2D-direct tilt +
-`score_frame`) → TRANSITION → repeat for 4 alternating sides → SUMMARY. Audio is
-spoken Thai via `feedback/voxcpm_tts.py` (`VoxCPMTTS` on-device VoxCPM2 by
-default, `GeminiTTS` via `--tts gemini`, macOS `say` as the shared last-resort
-fallback), played by `TTSWorker`. Screens are drawn by `src/screens.py`. The 3D
-rig is not used here.
+`PipelineEngine._load()` loads pose + LLM + TTS weights once (publishing a
+`LoadStep` per stage so the dashboard can show progress), then `_loop()` runs the
+routine, driven by the pure `RoutineFSM` (`src/routine.py`): SETUP (dashboard's
+▶ Start button) → POSITIONING (the 3s clean-frame window doubles as calibration)
+→ COUNTDOWN (3·2·1 + side cue) → HOLD (fixed 25s wall-clock; form measured per
+frame via the 2D-direct tilt + `score_frame`) → TRANSITION → repeat for 4
+alternating sides → SUMMARY. Audio is spoken Thai via `feedback/voxcpm_tts.py`
+(`VoxCPMTTS` on-device VoxCPM2 by default, `GeminiTTS` via the dashboard's Voice
+picker, macOS `say` as the shared last-resort fallback), played by `TTSWorker`.
+The 3D rig is visualization-only, rendered client-side by
+`webui/components/rig3d.py` from the `rig_3d` array in `PoseStage`.
 
 **TTS voice stability.** VoxCPM2 voice design re-samples a *new* voice on every
 call, so it is never used at runtime. `scripts/design_voice.py` auditions
@@ -68,40 +111,32 @@ realtime at the default 10 timesteps on an M5 Max — see
 `docs/perf/2026-08-09-voxcpm2-tts.md`. Note `mlx-audio` must be ≥ 0.4.7; 0.4.3
 ships VoxCPM v1 only and has no `voxcpm2` backend.
 
-Data flow per frame (hold mode — used within each set of the routine):
+Data flow per frame (hold mode — used within each set of the routine), all inside
+`PipelineEngine._loop`:
 
 ```
-── session start: _calibration_phase (5 s) → BaselinePose (user's own neutral pose)
+── session start: POSITIONING samples → calibrate_from_samples → BaselinePose (user's own neutral pose)
 WebcamCapture (bg thread)
    → Pose2D (YOLOX-m + RTMPose-m via rtmlib/ONNX on CoreML/ANE)  kps:(17,2) + scores
        (2D inference gated on a NEW camera frame via cap.read_latest_with_ts —
         the loop runs faster than the camera, so duplicate frames reuse the last
-        kps/scores instead of re-inferring; the UI loop is capped at ~30 fps)
+        kps/scores instead of re-inferring; the engine loop is capped at ~30 fps)
    → classify_view(kps, scores) → view gate: if view ∉ exercise.target.valid_views,
-                                   skip scoring + show "rotate" coaching, FSM stays IDLE
+                                   skip scoring + show "rotate" coaching
    → exercise.measure(PoseFrame, baseline)                 {joint_name: degrees}
        (2D-DIRECT: e.g. head_lateral_tilt_2d from nose+shoulders; baseline-subtracted)
        → rules_hold.score_frame(target, measured)          (in_target: bool, violations)
-           → HoldFSM.update(in_target, ts)                 IDLE → ENTERING → HOLDING → COMPLETE (with DRIFTED branch)
+           → accumulated directly into in_target_ms / drift_count (see HoldFSM note below)
    → (visualization only) coco17_to_h36m17 → Pose3DBuffer (27-frame) → Pose3D
-                                   (MotionBERT-Lite, MPS) → rig for the on-screen panel
+                                   (MotionBERT-Lite, MPS) → rig for the 3D panel
    → live (throttled ≥ 2.5s): LLMWorker.submit(LiveSnapshot, exercise=...)
    → on COMPLETE: rules_hold.score_hold(...) → LLMWorker.submit(HoldAnalysis, exercise=...)
                   → ThaiCoachLLM.generate(payload, exercise=...) — dispatches on payload type
-   → Renderer.compose(..., hold_state=state.value, hold_progress=...) → cv2.imshow
+   → engine._publish(...) → EngineSnapshot (under lock) + EventLog.append(...)
+                  → polled by st.fragment panels in src/webui/
 ```
 
-**2D-direct measurement (why the 3D lift is visualization-only).** MotionBERT-Lite is finetuned on Human3.6M (full-body standing/walking) and produces structurally invalid output (crossed ankles, 2-3× elongated bones) for the seated / upper-body-only / desk-camera framing this project targets — confirmed even on clean ≥0.79-confidence inputs. No off-the-shelf 2D→3D lifter fixes this (the whole field finetunes on H36M). So measurements are computed **directly from 2D COCO keypoints** in `analysis/angles.py` (`head_lateral_tilt_2d` + the cookbook below), which only need nose/ears/shoulders — reliable in a desk frame. The 3D rig stays as a debug/visualization artifact. Use `src/test_2D_3D.py` (3-panel camera / 2D / 3D diagnostic) to see the divergence live.
-
-Data flow for the parked squat mode (code still intact, no entry-point wiring):
-
-```
-... 2D + 3D pose stages identical ...
-   → SquatFSM.update(kps, ts)                              STANDING → DESCENT → BOTTOM → ASCENT → STANDING
-       → on rep complete: rules_squat.score_rep(bottom_frame) → RepAnalysis
-           → LLMWorker.submit(RepAnalysis)
-               → ThaiCoachLLM.generate(RepAnalysis) — same dispatch, squat branch
-```
+**2D-direct measurement (why the 3D lift is visualization-only).** MotionBERT-Lite is finetuned on Human3.6M (full-body standing/walking) and produces structurally invalid output (crossed ankles, 2-3× elongated bones) for the seated / upper-body-only / desk-camera framing this project targets — confirmed even on clean ≥0.79-confidence inputs. No off-the-shelf 2D→3D lifter fixes this (the whole field finetunes on H36M). So measurements are computed **directly from 2D COCO keypoints** in `analysis/angles.py` (`head_lateral_tilt_2d` + the cookbook below), which only need nose/ears/shoulders — reliable in a desk frame. The 3D rig stays as a debug/visualization artifact, shown alongside the 2D-direct numbers on the dashboard's Home page so the divergence is visible live.
 
 ### Coordinate systems & keypoint layouts
 
@@ -113,7 +148,7 @@ Data flow for the parked squat mode (code still intact, no entry-point wiring):
 
 Two FSMs live in `analysis/phases.py`. They share no state and aren't polymorphic — pick the right one for the exercise shape.
 
-**`HoldFSM` (timed-hold stretches — preserved infrastructure; NOT used by the current neck-stretch routine, which uses fixed-wall-clock sets and counts drift directly in `app.py`).** Takes a single `bool in_target` per frame (computed upstream by `rules_hold.score_frame`) and tracks the lifecycle `IDLE → ENTERING → HOLDING → COMPLETE`, with a `DRIFTED` branch off `HOLDING`. Two parameters with defaults: `stability_window_s=0.5` (gate to filter accidental fly-throughs), `drift_grace_s=0.3` (forgive single-frame jitter). Pause-on-drift semantics — `in_target_ms` advances only while `HOLDING`. Drift past grace transitions back to `ENTERING` (preserving accumulated `in_target_ms` per spec §5.2) and increments `drift_count`, which feeds the stability score. Fires `on_hold_complete(meta)` with `in_target_ms` / `drift_count` / `completed_ts`.
+**`HoldFSM` (timed-hold stretches — preserved infrastructure; NOT used by the current neck-stretch routine, which uses fixed-wall-clock sets and counts in-target time / drift edges directly in `PipelineEngine._loop`).** Takes a single `bool in_target` per frame (computed upstream by `rules_hold.score_frame`) and tracks the lifecycle `IDLE → ENTERING → HOLDING → COMPLETE`, with a `DRIFTED` branch off `HOLDING`. Two parameters with defaults: `stability_window_s=0.5` (gate to filter accidental fly-throughs), `drift_grace_s=0.3` (forgive single-frame jitter). Pause-on-drift semantics — `in_target_ms` advances only while `HOLDING`. Drift past grace transitions back to `ENTERING` (preserving accumulated `in_target_ms` per spec §5.2) and increments `drift_count`, which feeds the stability score. Fires `on_hold_complete(meta)` with `in_target_ms` / `drift_count` / `completed_ts`.
 
 `analysis/rules_hold.py` is the generic, exercise-agnostic scorer:
 - `score_frame(target, measured) -> (in_target, violations)`: per-frame predicate driving the FSM. NaN or missing measurement → out-of-target with severity 1.0. Deviation past tolerance ramps severity from 0 at the edge to 1.0 at 2× tolerance.
@@ -123,24 +158,19 @@ Per-exercise data lives under `src/exercises/`. Each module declares `name`, `di
 
 ### Calibration, camera-view gating, and the 2D measurement cookbook
 
-- **`src/calibration.py`** — `_calibration_phase` (in `app.run_session`) captures ~5 s of clean frames at session start and builds a `BaselinePose` (neutral shoulder width, head-lateral-tilt, shoulder-y asymmetry). Targets like `NeckStretchLeft`'s `-35°` are then interpreted as a delta from the user's own neutral, which absorbs camera distance / sitting height / habitual posture. `calibrate_from_samples(samples, min_clean_frames)` is the pure, testable core; it raises `CalibrationError` if too few clean frames arrive (app falls back to a zero baseline = absolute-angle mode).
-- **`src/analysis/camera_view.py`** — `classify_view(kps, scores) -> CameraView` (FRONT / THREE_QUARTER / SIDE / UNKNOWN), keyed off shoulder-width-to-Δy ratio + ear visibility. Each `TargetPose` declares `valid_views`; `run_session` keeps the FSM in IDLE with a Thai "rotate" coaching message when the live view falls outside that set. `NeckStretchLeft` allows `(FRONT, THREE_QUARTER)` — side view collapses the shoulder lateral reference.
+- **`src/calibration.py`** — `PipelineEngine._loop` appends a keypoint/score pair to `calib_samples` on every clean frame while `RoutineFSM` is in POSITIONING, then builds a `BaselinePose` (neutral shoulder width, head-lateral-tilt, shoulder-y asymmetry) once positioning completes. Targets like `NeckStretchLeft`'s `-35°` are then interpreted as a delta from the user's own neutral, which absorbs camera distance / sitting height / habitual posture. `calibrate_from_samples(samples, min_clean_frames)` is the pure, testable core; it raises `CalibrationError` if too few clean frames arrive (the engine falls back to a zero baseline = absolute-angle mode).
+- **`src/analysis/camera_view.py`** — `classify_view(kps, scores) -> CameraView` (FRONT / THREE_QUARTER / SIDE / UNKNOWN), keyed off shoulder-width-to-Δy ratio + ear visibility. Each `TargetPose` declares `valid_views`; when the live view falls outside that set `PipelineEngine._loop` skips scoring for the frame, emits a `VIEW_INVALID` event, and (after a few seconds out of view) plays a Thai "หันหน้าเข้ากล้อง" cue. `NeckStretchLeft` allows `(FRONT, THREE_QUARTER)` — side view collapses the shoulder lateral reference.
 - **2D cookbook in `analysis/angles.py`** — each is a pure `(kps_2d, scores, ...) -> float`, NaN-gated on the keypoints it reads, normalized by a body-frame scalar (shoulder width / forearm length) or computed inside an `atan2` where magnitude cancels: `head_lateral_tilt_2d`, `craniovertebral_angle_2d` (forward-head/CVA), `forward_head_offset_normalized_2d`, `neck_flexion_2d`, `shoulder_elevation_asymmetry_2d`, `shoulder_protraction_ratio_2d`, `wrist_extension_2d`. These cover the remaining office-syndrome exercises without touching the 3D path. `head_lateral_tilt_2d` is mirror-invariant (keys off the body's own shoulder vector), so display mirroring doesn't change the sign convention.
-
-**`SquatFSM` (preserved squat mode, not wired to entry point).** Thresholds `STAND_THRESHOLD=160°` and `BOTTOM_THRESHOLD=100°` on the average of left/right knee angles. A rep commits on `ASCENT → STANDING`, firing `on_rep_complete(meta)` with `descent_ms` / `ascent_ms`.
-
-`analysis/rules_squat.py::score_rep` is a pure function from a single `PoseFrame` (the bottom frame) + tempo to a `RepAnalysis`. Component budget totals 100: depth 30 / valgus 25 / torso 20 / symmetry 15 / tempo 10. Each violation also produces a Thai-language hint (`detail_th`) consumed by the LLM prompt — keep wording natural Thai when adding rules.
 
 ### LLM feedback
 
-`feedback/llm.py::ThaiCoachLLM` wraps Qwen3.5-4B (mxfp4) via `mlx-vlm`. First `generate()` call is slow (compilation) — `app.run()` calls `warmup()` before entering the loop; preserve that order. `generate(payload, ..., exercise=None)` dispatches on payload type:
-- `RepAnalysis` → squat system prompt + `build_user_prompt` (no `exercise` needed).
+`feedback/llm.py::ThaiCoachLLM` wraps Qwen3.5-4B (mxfp4) via `mlx-vlm`. First `generate()` call is slow (compilation) — `PipelineEngine._load()` calls `warmup()` before starting the LLM worker; preserve that order. `generate(payload, ..., exercise=None)` dispatches on payload type:
 - `HoldAnalysis` → hold system prompt + `build_hold_summary_prompt(payload, exercise)` — `exercise=` is **required**, else `ValueError`.
 - `LiveSnapshot` → hold system prompt + `build_live_prompt(payload, exercise)` — `exercise=` is **required**, else `ValueError`.
 
 `feedback/worker.py::LLMWorker` runs in a background thread with **drop-stale** semantics: `submit(payload, **kwargs)` replaces any pending submission that hasn't been processed yet. There is no queue. Kwargs (including `exercise=`) are stored alongside the payload and forwarded to `generate()`. If submissions arrive faster than the LLM, older ones are silently dropped — by design, since stale feedback is worse than no feedback.
 
-Hold-mode live cadence: `app.run_session` throttles submissions to ≥ 2.5 s apart (Qwen 4B mxfp4 on MPS produces a short Thai phrase in ~1–2 s, so faster submission is wasted work). Expect roughly one fresh nudge every 3–4 s during a 20 s hold.
+Hold-mode live cadence: `PipelineEngine._loop` throttles submissions to ≥ 2.5 s apart (`EngineConfig.live_submit_interval_s`; Qwen 4B mxfp4 on MPS produces a short Thai phrase in ~1–2 s, so faster submission is wasted work). Expect roughly one fresh nudge every 3–4 s during a 20 s hold.
 
 ### Model artifacts
 
@@ -149,47 +179,48 @@ All models live under `./models/` (gitignored) and are downloaded by `scripts/do
 - `models/rtmlib_cache/` — YOLOX + RTMPose ONNX, all three rtmlib tiers cached (tiny/m/x detectors, s/m/x pose). `Pose2D` defaults to **`mode="balanced"` (YOLOX-m + RTMPose-m) + `accelerator="coreml"`** (Apple Neural Engine). Benchmarks (`docs/perf/2026-05-23-coreml-experiment.md`): balanced is 8.7 fps on CPU but 54 fps on CoreML, with noticeably better keypoint accuracy than lightweight — the upgrade is what makes the 2D-direct CVA / forward-head metrics reliable. CoreML uses `RequireStaticInputShapes=1` + `ModelFormat=MLProgram` so the dynamic-shape YOLOX NMS subgraph falls back to CPU (dodges the zero-detection crash). It also sets `ModelCacheDirectory=models/coreml_cache` (gitignored) + `SpecializationStrategy=FastPrediction` so the compiled `.mlmodelc` persists across launches instead of recompiling both models every start (Pose2D construction ~0.5 s cold → ~0.1 s warm). ORT never invalidates this cache — clear `models/coreml_cache/` if you swap a model file or change EP options. `Pose2D` also pins `intra_op_num_threads=2` (faster *and* ~80% less CPU than ORT's all-cores default on M-series).
 - `models/motionbert/checkpoint/pose3d/FT_MB_lite_MB_ft_h36m_global_lite/best_epoch.bin` — MotionBERT-Lite weights (HF: `walterzhu/MotionBERT`). Visualization-only (see "2D-direct measurement").
 - `models/qwen3_5_4b_mxfp4/` — Qwen3.5-4B mxfp4 mlx-vlm snapshot
-- `models/voxcpm2/8bit/` — VoxCPM2 Thai TTS, 3.0 GB (`hf download mlx-community/VoxCPM2-8bit --local-dir models/voxcpm2/8bit`). `bf16` (5.0 GB) and `4bit` (2.3 GB) variants exist; 8-bit is the default. Not yet in `scripts/download_models.py`.
+- `models/voxcpm2/8bit/` — VoxCPM2 Thai TTS, 3.0 GB, downloaded by `scripts/download_models.py` (or standalone via `hf download mlx-community/VoxCPM2-8bit --local-dir models/voxcpm2/8bit`). `bf16` (5.0 GB) and `4bit` (2.3 GB) variants exist; 8-bit is the default.
 
 `vendor/motionbert/` is a checked-out copy of the upstream MotionBERT repo (gitignored as `vendor/`). `pose3d.py` does `sys.path.insert(0, MOTIONBERT_DIR)` and imports `lib.model.DSTformer` + `lib.utils.tools.get_config` from it. The config file at `vendor/motionbert/configs/pose3d/MB_ft_h36m_global_lite.yaml` is required at construction time. If `vendor/` is missing or wiped, `Pose3D` cannot be constructed — re-clone MotionBERT into `vendor/motionbert/`.
 
 ### Threading model
 
-Three background threads, all daemonized:
+Four background threads, all daemonized:
 
-1. **WebcamCapture._loop / IPWebcamCapture._loop** — pulls frames, keeps only the latest. `read_latest()` returns a copy with timeout. `IPWebcamCapture` (`src/camera/`) is a drop-in source that streams an Android IP Webcam app's MJPEG feed over the LAN (`iter_jpeg_frames` parses the stream; reconnects on drop); pick it with `--source ip --url ...` on `app.py` / `test_2D_3D.py` via `camera.build_capture`. It is the first step toward the streaming-server direction below.
-2. **LLMWorker._loop** — condition-variable wait, drop-stale submission.
-3. **Pose2D / Pose3D** themselves are not threaded; they run inline on the main loop.
+1. **WebcamCapture._loop / IPWebcamCapture._loop** — pulls frames, keeps only the latest. `read_latest()` returns a copy with timeout. `IPWebcamCapture` (`src/camera/`) is a drop-in source that streams an Android IP Webcam app's MJPEG feed over the LAN (`iter_jpeg_frames` parses the stream; reconnects on drop); the dashboard's control bar picks `webcam` vs `ip` + URL, which becomes `EngineConfig.source` / `.url` and is resolved to a capture object by `camera.build_capture` inside `PipelineEngine._load()`. It is the first step toward the streaming-server direction below.
+2. **`PipelineEngine._loop`** (the engine thread) — owns pose inference, measurement, scoring, the routine FSM, and publishing; it is the thread every other daemon thread ultimately feeds.
+3. **`LLMWorker._loop`** — condition-variable wait, drop-stale submission.
+4. **`TTSWorker._loop`** — condition-variable wait, drop-stale submission (same shape as `LLMWorker`); synthesizes then plays audio, archiving each clip via `engine.audio_archive.AudioArchive`.
 
-The main loop is the only consumer of OpenCV's GUI (`cv2.imshow` / `cv2.waitKey`); don't call those from worker threads.
+`Pose2D` / `Pose3D` themselves are not threaded; they run inline on the engine thread. The Streamlit script thread (`src/webui/`) is a read-only consumer — it never touches pipeline internals directly, only `EngineSnapshot` / `EventLog` / `MetricSeries` reads. Enforce the split at the module level: no module under `src/engine/` may import Streamlit, and no module under `src/webui/` may import a model (`Pose2D`, `Pose3D`, `ThaiCoachLLM`, `VoxCPMTTS`, …) — those imports stay behind `EngineDeps` factories, deferred until `PipelineEngine._load()` runs on its own thread.
 
 ## Testing notes
 
-- Tests are split into three sections (see `tests/README.md` for the full inventory), **169 total**: `tests/pipeline/` (shared pose pipeline, incl. `test_render`), `tests/squat/` (original rep-based mode), `tests/office_syndrome/` (current launcher mode — neck-stretch exercises, hold scoring, `RoutineFSM` (`test_routine`), TTS (`test_tts`), and screens (`test_screens`)). Run a single section with `uv run pytest tests/<section>`.
+- Tests are split into four sections (see `tests/README.md` for the full inventory), **350 total** (111 `tests/pipeline`, 98 `tests/office_syndrome`, 75 `tests/engine`, 66 `tests/webui`): `tests/pipeline/` (shared pose pipeline), `tests/office_syndrome/` (current launcher mode — neck-stretch exercises, hold scoring, `RoutineFSM` (`test_routine`), TTS (`test_tts`)), `tests/engine/` (`PipelineEngine` and everything it publishes — `EngineSnapshot`, `EventLog`, `MetricSeries`, the audio archive, the overlay/encode helpers, `FakeEngine`), `tests/webui/` (the Streamlit dashboard — entry point, nav, page shell, formatting, log-page filtering, the preflight check, the fragment-container freeze guard (`test_fragment_containers`), and every panel component — all driven against `FakeEngine`, never real weights). Run a single section with `uv run pytest tests/<section>`.
 - `tests/conftest.py` adds `src/` to `sys.path` (pytest config also does this — both are intentional, removing one breaks `python -m pytest` invocations). Note: Pyright/Pylance does NOT honor pytest's `pythonpath`, so it flags `Import "calibration"/"analysis.camera_view"/... could not be resolved` for the `src/` modules — a known false positive; pytest resolves them fine.
 - The `*_smoke.py` tests actually load the heavy models (RTMPose, MotionBERT, Qwen) and will be slow/fail without `scripts/download_models.py` having run. They use `pytest.mark.skipif` against `tests/fixtures/...` and `models/...` paths anchored from `__file__`, so they skip gracefully when assets are missing.
-- Pure-logic tests are fast and have no model dependency — prefer these when iterating on `analysis/` or `exercises/`. The pure-logic set: `test_angles` (incl. the 2D measurement cookbook), `test_angles_3d`, `test_camera_view`, `test_phases`, `test_hold_fsm`, `test_rules_squat`, `test_rules_hold`, `test_attention`, `test_types`, `test_exercises_base`, `test_exercises_registry`, `test_neck_stretch`, `test_calibration`, `test_prompt_th`, `test_render`, `test_worker`, `test_routine`, `test_tts`, `test_screens`.
-- `test_llm_smoke.py` loads ~4 GB of weights; only run when actually touching `feedback/`. It contains both squat (`RepAnalysis`) and hold (`HoldAnalysis`) generation checks.
+- Pure-logic tests are fast and have no model dependency — prefer these when iterating on `analysis/` or `exercises/`. The pure-logic set: `test_angles` (incl. the 2D measurement cookbook), `test_angles_3d`, `test_camera_view`, `test_phases`, `test_hold_fsm`, `test_rules_hold`, `test_attention`, `test_types`, `test_exercises_base`, `test_exercises_registry`, `test_neck_stretch`, `test_calibration`, `test_prompt_th`, `test_worker`, `test_routine`, `test_tts`, plus everything under `tests/engine/` (`test_state`, `test_events`, `test_session`, `test_audio_archive`, `test_encode`, `test_overlay`, `test_timeline`, `test_fake`, `test_engine`) and `tests/webui/` (`test_entrypoint`, `test_nav`, `test_app_shell`, `test_format`, `test_logdata`, `test_video_panel`, `test_scoring_panel`, `test_rig3d`, `test_timeline_panel`, `test_audio_panel`, `test_preflight`, `test_fragment_containers`) — both directories are pure-logic, exercised against `FakeEngine`, no weights.
+- `test_llm_smoke.py` loads ~4 GB of weights; only run when actually touching `feedback/`. It covers `HoldAnalysis` generation.
 - `test_exercise_pipeline_smoke.py` runs the full 2D → 3D → measure → score_frame glue for `NeckStretchLeft` against a fixture image — gated on RTMPose weights + the fixture being present.
 
 ## Development workflow
 
 ### Jupyter for per-stage debugging
 
-Treat the pipeline as five separable stages and prefer iterating on each one in a notebook before wiring it back into `app.run()`. The natural cut points match the module boundaries:
+Treat the pipeline as five separable stages and prefer iterating on each one in a notebook before wiring it back into `PipelineEngine`. The natural cut points match the module boundaries:
 
 1. **Capture** (`capture`) — read a few frames, save as PNGs, sanity-check shape/FPS.
-2. **2D pose** (`pose2d`) — feed a still image, scatter the 17 keypoints with `matplotlib`, overlay the COCO skeleton from `render.SKELETON`.
+2. **2D pose** (`pose2d`) — feed a still image, scatter the 17 keypoints with `matplotlib`, overlay the COCO skeleton from `engine.overlay.SKELETON`.
 3. **3D lift** (`pose3d`) — build a 27-frame window manually (or replay from a saved `.npy`), call `Pose3D.infer`, plot the result with `mpl_toolkits.mplot3d`.
-4. **Analysis** (`analysis.*`) — these are pure functions; feed synthetic `PoseFrame`s and inspect `RepAnalysis` / FSM transitions step-by-step.
-5. **LLM** (`feedback.llm`) — call `ThaiCoachLLM.generate(rep)` directly with a hand-built `RepAnalysis`; useful for prompt tweaking without running the camera loop.
+4. **Analysis** (`analysis.*`) — these are pure functions; feed synthetic `PoseFrame`s and inspect `HoldAnalysis` / FSM transitions step-by-step.
+5. **LLM** (`feedback.llm`) — call `ThaiCoachLLM.generate(payload, exercise=...)` directly with a hand-built `HoldAnalysis` or `LiveSnapshot`; useful for prompt tweaking without running the camera loop.
 
 Notebook conventions:
 
 - Launch via `uv run jupyter lab` (add `jupyter` with `uv add --dev jupyter` if it isn't present yet) so the kernel sees the project's `.venv`.
 - Keep exploratory notebooks under `notebooks/` (gitignored if they balloon with model outputs); promote stable cells into `tests/` as pure-logic tests once the behavior is settled.
-- For attention/heatmap visualizations use `matplotlib.imshow` with `cmap="jet"` and alpha-blend over the frame — mirrors `Renderer._overlay_attention` so visuals stay consistent with the live app.
-- For the 3D rig, draw bones with `SKELETON` from `render.py` so the topology matches what the user sees in the panel.
+- For attention/heatmap visualizations use `matplotlib.imshow` with `cmap="jet"` and alpha-blend over the frame.
+- For the 3D rig, draw bones with `SKELETON` from `engine/overlay.py` so the topology matches what the user sees in the panel.
 - Heavy models survive across cells — don't re-instantiate `Pose2D` / `Pose3D` / `ThaiCoachLLM` unless you actually need to; reuse the existing object to keep MPS memory pressure down.
 
 ### Tools available beyond the standard set
@@ -199,29 +230,36 @@ Notebook conventions:
 
 ## Long-term direction: streaming server for mobile client
 
-The end-state target is **not** a desktop OpenCV app. The current `app.run()` is a local-debug harness; the production shape is a server that:
+The end-state target is **not** a desktop OpenCV app, and the OpenCV-GUI cutover
+in this doc (`src/app.py`, `src/screens.py`, `src/render.py` — all deleted) was
+a step toward that, not the destination. `PipelineEngine` already runs headless
+on its own thread and streams state to a UI consumer via polling
+(`EngineSnapshot` / `EventLog` / `MetricSeries`); the production shape swaps
+that consumer from an in-process Streamlit script to a remote mobile client, and
+the polling to a push protocol. Concretely, a production server:
 
 - Accepts a streaming video feed from a mobile client (WebRTC / WebSocket / HTTP-multipart — undecided; flag this when relevant).
-- Runs the same per-frame pipeline (2D → 3D → FSM → score → LLM-on-rep-boundary) on the server.
+- Runs the same per-frame pipeline (2D → 3D → FSM → score → LLM-on-hold-boundary) on the server.
 - Streams back, per frame or per event:
-  - 3D rig keypoints (the `(17, 3)` array currently passed to `Renderer._draw_rig_3d`) for the client to render.
-  - Phase + live score updates.
-  - Thai coaching text generated on rep completion.
+  - 3D rig keypoints (the `(17, 3)` array already published as `PoseStage.rig_3d`) for the client to render.
+  - Phase + live score updates (already `RoutineStage` / `ScoringStage`).
+  - Thai coaching text generated on hold completion (already `LLMStage`).
 
 Implications when making changes today:
 
-- Keep the pipeline stages independent of OpenCV's GUI (`cv2.imshow` / `waitKey`) — those calls live only in `app.run()` and `Renderer`. New analysis logic must not assume a display is attached.
-- Avoid coupling rep state or score state to the renderer; the renderer should remain a pure consumer.
+- Keep `src/engine/` independent of any UI framework — no Streamlit imports, and (a holdover from the OpenCV era, still true) no `cv2.imshow` / `waitKey`; those calls now live only in the standalone `python -m camera` preview tool (`src/camera/__main__.py`), never in the pipeline. New analysis logic must not assume a display is attached.
+- Avoid coupling routine/score state to the UI layer; `src/webui/` must remain a pure, read-only consumer of `EngineSnapshot` / `EventLog` / `MetricSeries` — never reach into `PipelineEngine` internals.
 - Frame I/O abstraction is currently `WebcamCapture`; a future `StreamCapture` (from a socket / WebRTC track) should be drop-in compatible — preserve `start()` / `read_latest(timeout)` / `stop()` semantics on any new capture source.
-- `LLMWorker`'s drop-stale design is correct for the streaming case too; preserve it rather than queueing.
+- `LLMWorker`'s drop-stale design is correct for the streaming case too; preserve it rather than queueing. `TTSWorker` mirrors the same design for audio.
 
 ## Repo conventions
 
-- Acceptance targets from the README (kept for orientation, not yet automated): 2D overlay ≥25 FPS, 3D rig ≥5 Hz, ±1 rep over a 10-rep set, Thai feedback within 3 s of rep completion.
-- Thai feedback wording (`prompt_th.py`, `rules_squat.py` `detail_th`) is intentionally short and polite — match the existing tone.
+- Acceptance targets from the README (kept for orientation, not yet automated): 2D overlay ≥25 FPS, 3D rig ≥5 Hz, Thai feedback within 3 s of hold completion.
+- Thai feedback wording (`prompt_th.py`) is intentionally short and polite — match the existing tone.
 - Design specs & plans:
-  - Original squat coach: `docs/superpowers/specs/2026-05-18-pose-form-coach-design.md` (impl plan: `docs/superpowers/plans/2026-05-18-pose-form-coach.md`).
-  - 3D scoring upgrade: `docs/superpowers/specs/2026-05-19-3d-scoring-design.md`. (Superseded for stretches by the 2D-direct decision — kept for the squat path.)
+  - Original squat coach (code deleted; kept for historical reference): `docs/superpowers/specs/2026-05-18-pose-form-coach-design.md` (impl plan: `docs/superpowers/plans/2026-05-18-pose-form-coach.md`).
+  - 3D scoring upgrade: `docs/superpowers/specs/2026-05-19-3d-scoring-design.md`. (Superseded by the 2D-direct decision; kept for historical reference.)
   - Office syndrome stretches: `docs/superpowers/specs/2026-05-22-office-syndrome-stretches-design.md` (impl plan: `docs/superpowers/plans/2026-05-22-office-syndrome-stretches.md`).
   - CPU reduction + 2D-direct measurement coverage: `docs/superpowers/plans/2026-05-23-cpu-and-2d-improvements.md`.
+  - Streamlit demo dashboard (current entry point): `docs/superpowers/specs/2026-08-23-streamlit-demo-dashboard-design.md` (impl plan: `docs/superpowers/plans/2026-08-23-streamlit-demo-dashboard.md`).
 - Performance notes: `docs/perf/2026-05-23-baseline.md` (ONNX thread sweep + inference-cadence throttle for Workstream A — note its tables measure `lightweight+cpu`, not the app's `balanced+coreml`; the same doc records the real config numbers and Workstream B: frame-dedup + 30 fps cap, Thai-text sprite cache, CoreML model cache), `docs/perf/2026-05-23-coreml-experiment.md` (CoreML/ANE per-model-size benchmark + the balanced+CoreML default decision).

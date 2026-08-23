@@ -128,12 +128,28 @@ class TTSWorker:
     overlaps.
     """
 
-    def __init__(self, tts: SpeechSynthesizer):
+    def __init__(self, tts: SpeechSynthesizer, on_clip=None, player=None, on_play=None):
+        """Hooks (all optional, all called on whichever thread synthesizes/plays):
+
+        - `on_clip(audio, suffix, kind, text, key)` fires for every synthesized
+          clip (kind is "cue" or "coach"; `key` is the cue key, None for coach) —
+          the engine archives replayable MP3s from it.
+        - `player(audio, suffix)` replaces the default afplay call; injected by
+          tests so the suite stays silent.
+        - `on_play(kind, text, key, started)` fires right before (True) and right
+          after (False) each playback — the only place that knows *when* a cue
+          is actually spoken, since cues are synthesized long before they play.
+        """
         self._tts = tts
+        self._on_clip = on_clip
+        self._player = player or self._afplay
+        self._on_play = on_play
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
-        self._cue_cache: dict[str, tuple[bytes, str]] = {}
-        self._cue_queue: list[tuple[bytes, str]] = []
+        # key -> (audio, suffix, text)
+        self._cue_cache: dict[str, tuple[bytes, str, str]] = {}
+        # (key, audio, suffix, text)
+        self._cue_queue: list[tuple[str, bytes, str, str]] = []
         self._pending_feedback_text: Optional[str] = None
         self._running = False
         self._thread: Optional[threading.Thread] = None
@@ -142,7 +158,10 @@ class TTSWorker:
         """Synthesize fixed cue phrases once (blocking). Call at startup."""
         assert not self._running, "precache() must be called before start()"
         for key, text in phrases.items():
-            self._cue_cache[key] = self._tts.synthesize(text)
+            audio, suffix = self._tts.synthesize(text)
+            self._cue_cache[key] = (audio, suffix, text)
+            if self._on_clip is not None:
+                self._on_clip(audio, suffix, "cue", text, key)
 
     def start(self) -> None:
         self._running = True
@@ -153,7 +172,7 @@ class TTSWorker:
         with self._cv:
             clip = self._cue_cache.get(key)
             if clip is not None:
-                self._cue_queue.append(clip)
+                self._cue_queue.append((key, clip[0], clip[1], clip[2]))
                 self._cv.notify()
 
     def submit_feedback(self, text: str) -> None:
@@ -191,7 +210,8 @@ class TTSWorker:
                     self._pending_feedback_text = None
             if kind == "cue":
                 assert clip is not None
-                self._play(clip[0], clip[1])
+                key, audio, suffix, cue_text = clip
+                self._play(audio, suffix, "cue", cue_text, key)
             elif kind == "feedback":
                 assert text is not None
                 try:
@@ -199,13 +219,27 @@ class TTSWorker:
                 except Exception as e:
                     print(f"[tts] feedback synth failed: {e}")
                     continue
+                if self._on_clip is not None:
+                    self._on_clip(audio, suffix, "coach", text, None)
                 # A cue may have arrived during synthesis — it wins; drop this.
                 with self._lock:
                     cue_waiting = bool(self._cue_queue)
                 if not cue_waiting:
-                    self._play(audio, suffix)
+                    self._play(audio, suffix, "coach", text, None)
 
-    def _play(self, audio: bytes, suffix: str) -> None:
+    def _play(
+        self, audio: bytes, suffix: str, kind: str, text: str, key: Optional[str]
+    ) -> None:
+        if self._on_play is not None:
+            self._on_play(kind, text, key, True)
+        try:
+            self._player(audio, suffix)
+        finally:
+            if self._on_play is not None:
+                self._on_play(kind, text, key, False)
+
+    @staticmethod
+    def _afplay(audio: bytes, suffix: str) -> None:
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
             f.write(audio)
             path = f.name

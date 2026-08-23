@@ -1,0 +1,21 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from main import build_command  # noqa: E402
+
+
+def test_command_runs_the_dashboard_module():
+    cmd = build_command([])
+    assert cmd[:4] == [sys.executable, "-m", "streamlit", "run"]
+    assert cmd[4].endswith("src/webui/app.py")
+
+
+def test_extra_args_are_forwarded_to_streamlit():
+    cmd = build_command(["--server.port", "8600"])
+    assert cmd[-2:] == ["--server.port", "8600"]
+
+
+def test_app_path_is_absolute_so_cwd_does_not_matter():
+    assert Path(build_command([])[4]).is_absolute()

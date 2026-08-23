@@ -159,7 +159,7 @@ plt.axis("off")
 plt.show()"""
 
 CELL_POSE2D = """from pose2d import Pose2D
-from render import SKELETON  # COCO-17 bones
+from engine.overlay import SKELETON  # COCO-17 bones
 
 # lightweight+CPU keeps the notebook dependency-light and matches the neck demo.
 # Swap to Pose2D(mode="balanced", accelerator="coreml") for the app's accuracy.

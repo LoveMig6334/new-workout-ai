@@ -1,5 +1,15 @@
 import io
+import time
 import wave
+
+
+def _wait_until(pred, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return False
 
 
 def test_pcm_to_wav_header():
@@ -89,3 +99,67 @@ def test_submit_feedback_is_drop_stale():
     w.submit_feedback("a")
     w.submit_feedback("b")
     assert w._pending_feedback_text == "b"
+
+
+def test_precache_reports_every_cue_through_on_clip_with_its_key():
+    from feedback.tts import TTSWorker
+
+    seen = []
+    worker = TTSWorker(
+        _FakeTTS(),
+        on_clip=lambda a, s, k, t, key: seen.append((k, t, key)),
+        player=lambda a, s: None,
+    )
+    worker.precache({"count_3": "สาม", "count_2": "สอง"})
+    assert sorted(seen) == [("cue", "สอง", "count_2"), ("cue", "สาม", "count_3")]
+
+
+def test_feedback_synthesis_reports_a_coach_clip_and_plays_it():
+    from feedback.tts import TTSWorker
+
+    played, clips, plays = [], [], []
+    worker = TTSWorker(
+        _FakeTTS(),
+        on_clip=lambda a, s, k, t, key: clips.append((k, t, key)),
+        player=lambda a, s: played.append(s),
+        on_play=lambda k, t, key, started: plays.append((k, t, key, started)),
+    )
+    worker.start()
+    try:
+        worker.submit_feedback("เอียงคอเพิ่มอีกนิด")
+        _wait_until(lambda: len(plays) == 2, timeout=2.0)
+    finally:
+        worker.stop()
+    assert clips == [("coach", "เอียงคอเพิ่มอีกนิด", None)]
+    assert played == [".wav"]
+    assert plays == [
+        ("coach", "เอียงคอเพิ่มอีกนิด", None, True),
+        ("coach", "เอียงคอเพิ่มอีกนิด", None, False),
+    ]
+
+
+def test_cue_playback_reports_kind_text_and_key_at_play_time():
+    from feedback.tts import TTSWorker
+
+    plays = []
+    worker = TTSWorker(
+        _FakeTTS(),
+        player=lambda a, s: None,
+        on_play=lambda k, t, key, started: plays.append((k, t, key, started)),
+    )
+    worker.precache({"count_3": "สาม"})
+    assert plays == []  # precache synthesizes but does not play
+    worker.start()
+    try:
+        worker.play_cue("count_3")
+        _wait_until(lambda: len(plays) == 2, timeout=2.0)
+    finally:
+        worker.stop()
+    assert plays == [("cue", "สาม", "count_3", True), ("cue", "สาม", "count_3", False)]
+
+
+def test_default_player_is_used_when_none_is_injected():
+    from feedback.tts import TTSWorker
+
+    worker = TTSWorker(_FakeTTS())
+    assert worker._player is not None

@@ -4,13 +4,6 @@ from typing import Optional
 import numpy as np
 
 
-class PhaseState(Enum):
-    STANDING = "standing"
-    DESCENT = "descent"
-    BOTTOM = "bottom"
-    ASCENT = "ascent"
-
-
 @dataclass
 class PoseFrame:
     timestamp: float
@@ -28,20 +21,6 @@ class RuleViolation:
     name: str
     severity: float  # 0.0 .. 1.0
     detail_th: str  # short Thai phrase, used in LLM prompt as a hint
-
-
-@dataclass
-class RepAnalysis:
-    rep_index: int
-    score: int  # 0..100
-    components: dict[str, int]  # depth/valgus/torso/symmetry/tempo
-    violations: list[RuleViolation]
-    descent_ms: int
-    ascent_ms: int
-    bottom_frame_keypoints_2d: Optional[np.ndarray] = None
-    bottom_frame_keypoints_3d: Optional[np.ndarray] = None
-    bottom_frame_image: Optional[np.ndarray] = None  # BGR HxWx3, optional for VLM
-    metric_source: str = "3d"  # "3d" (primary) or "2d" (fallback)
 
 
 class HoldState(Enum):

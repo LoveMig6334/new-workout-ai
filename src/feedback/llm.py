@@ -3,13 +3,11 @@ from pathlib import Path
 from typing import Optional
 import numpy as np
 
-from analysis.types import HoldAnalysis, LiveSnapshot, RepAnalysis
+from analysis.types import HoldAnalysis, LiveSnapshot, RuleViolation
 from feedback.prompt_th import (
-    SYSTEM_TH,
     SYSTEM_TH_HOLD,
     build_hold_summary_prompt,
     build_live_prompt,
-    build_user_prompt,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -31,7 +29,7 @@ class ThaiCoachLLM:
 
     def generate(
         self,
-        payload,  # RepAnalysis | HoldAnalysis | LiveSnapshot
+        payload,  # HoldAnalysis | LiveSnapshot
         max_tokens: int = 160,
         frame_bgr: Optional[np.ndarray] = None,
         exercise=None,  # required for HoldAnalysis / LiveSnapshot
@@ -39,10 +37,7 @@ class ThaiCoachLLM:
         from mlx_vlm import generate as mlx_generate
         from mlx_vlm.prompt_utils import apply_chat_template
 
-        if isinstance(payload, RepAnalysis):
-            system = SYSTEM_TH
-            user = build_user_prompt(payload)
-        elif isinstance(payload, HoldAnalysis):
+        if isinstance(payload, HoldAnalysis):
             if exercise is None:
                 raise ValueError("exercise= required for HoldAnalysis")
             system = SYSTEM_TH_HOLD
@@ -78,18 +73,14 @@ class ThaiCoachLLM:
 
     def warmup(self):
         """First call is slow due to compilation. Run once at app start."""
-        dummy = RepAnalysis(
-            rep_index=-1,
+        from exercises.neck_stretch import NeckStretchLeft
+
+        dummy = HoldAnalysis(
+            exercise_name="warmup",
             score=50,
-            components={
-                "depth": 10,
-                "valgus": 10,
-                "torso": 10,
-                "symmetry": 10,
-                "tempo": 10,
-            },
-            violations=[],
-            descent_ms=0,
-            ascent_ms=0,
+            components={"duration": 25, "precision": 15, "stability": 10},
+            violations=[RuleViolation("head_lateral_tilt", 0.5, "เอียงคอเพิ่ม")],
+            in_target_ms=0,
+            drift_count=0,
         )
-        _ = self.generate(dummy, max_tokens=16)
+        _ = self.generate(dummy, max_tokens=16, exercise=NeckStretchLeft())

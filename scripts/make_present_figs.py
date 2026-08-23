@@ -368,9 +368,7 @@ def fig07_frontier() -> Path:
     """Pareto latency-vs-accuracy — only if a real results JSON exists."""
     import json
 
-    candidates = list(ROOT.glob("research/**/*.json")) + list(
-        ROOT.glob("**/frontier*.json")
-    )
+    candidates = list(ROOT.glob("**/frontier*.json"))
     data = None
     for c in candidates:
         try:

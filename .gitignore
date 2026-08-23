@@ -33,3 +33,6 @@ notebooks/data/
 # Harness scratch (subagent worktrees, etc.)
 .claude/
 data/
+
+# Demo session artifacts (events, metrics, audio clips)
+/runs/

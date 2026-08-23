@@ -21,9 +21,11 @@ dependencies = [
     "pyyaml>=6.0",
     "google-genai>=2.4.0",
     "python-dotenv>=1.2.2",
-    "pycocotools>=2.0.11",
-    "coremltools>=9.0",
     "mlx-audio>=0.4.7",
+    "streamlit>=1.49,<2",
+    "plotly>=5.24",
+    "imageio-ffmpeg>=0.5",
+    "pandas>=2.2",
 ]
 
 [project.optional-dependencies]
@@ -35,7 +37,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "research"]
+pythonpath = ["src"]
 
 [build-system]
 requires = ["hatchling"]
@@ -50,5 +52,5 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/analysis", "src/feedback"]
+packages = ["src/analysis", "src/feedback", "src/engine", "src/webui"]
 sources = ["src"]

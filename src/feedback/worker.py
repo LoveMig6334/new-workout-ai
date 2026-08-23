@@ -5,7 +5,7 @@ from typing import Optional
 class LLMWorker:
     """Background thread that processes the most recent payload at a time, dropping older ones.
 
-    Accepts any payload type (RepAnalysis, HoldAnalysis, LiveSnapshot, etc.) via submit().
+    Accepts any payload type (HoldAnalysis, LiveSnapshot, etc.) via submit().
     Extra keyword arguments passed to submit() are forwarded to llm.generate().
     """
 
