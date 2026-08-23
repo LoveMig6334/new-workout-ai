@@ -1,0 +1,203 @@
+"""Engine ownership + the session control bar.
+
+The engine is a `st.cache_resource` singleton keyed on the config that produced
+it, so Streamlit's reruns never reload 6 GB of weights. Set
+`WORKOUT_UI_ENGINE=fake` to swap in FakeEngine (UI tests, rehearsal).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import streamlit as st
+
+from engine.engine import EngineConfig, PipelineEngine
+from webui.format import fmt_clock, status_pill
+
+ENGINE_ENV = "WORKOUT_UI_ENGINE"
+RUNS_DIR_ENV = "WORKOUT_RUNS_DIR"
+
+# Only neck stretch is implemented. The other five are listed (greyed out, as a
+# "coming soon" caption under the picker) so the roadmap is visible during the
+# demo. Thai names come from the exercise registry's `display_th`; the picker
+# itself only offers the enabled entries.
+EXERCISE_CHOICES = (
+    ("neck_stretch", "ยืดคอ (Neck stretch)", True),
+    ("neck_flexion_stretch", "ก้มคอไปด้านหน้า (Neck flexion)", False),
+    ("shoulder_stretch", "ยืดไหล่ (Shoulder)", False),
+    ("chest_shoulder_stretch", "ยืดอกและไหล่ (Chest / shoulder)", False),
+    ("front_hand_stretch", "ยืดข้อมือด้านหน้า (Front hand)", False),
+    ("back_hand_stretch", "ยืดข้อมือด้านหลัง (Back hand)", False),
+)
+
+
+def _runs_dir() -> Path:
+    return Path(os.getenv(RUNS_DIR_ENV, "runs"))
+
+
+def _config_from_state() -> EngineConfig:
+    return EngineConfig(
+        source=st.session_state["source"],
+        url=st.session_state["ip_url"] or None,
+        tts=st.session_state["tts"],
+        exercise_key=st.session_state["exercise_key"],
+        enable_3d=st.session_state["enable_3d"],
+        runs_dir=_runs_dir(),
+    )
+
+
+@st.cache_resource(show_spinner=False)
+def get_engine(kind: str, runs_dir: str):
+    """One engine per (kind, runs dir). The cache key is deliberately *not* the
+    full config: the engine is a process-wide singleton holding 6 GB of weights,
+    and `release_engine()` clears it before a new config can be built. The
+    config itself is read from session_state at build time. Started eagerly so
+    model loading overlaps with the user reading the page."""
+    cfg = _config_from_state()
+    if kind == "fake":
+        from engine.fake import FakeEngine
+
+        engine = FakeEngine(config=cfg, runs_dir=Path(runs_dir))
+    else:
+        engine = PipelineEngine(cfg)
+    engine.start()
+    return engine
+
+
+def init_state() -> None:
+    st.session_state.setdefault("page", "home")
+    st.session_state.setdefault("nav_collapsed", False)
+    st.session_state.setdefault("source", "webcam")
+    st.session_state.setdefault("ip_url", "")
+    st.session_state.setdefault("tts", "voxcpm")
+    st.session_state.setdefault("exercise_key", "neck_stretch")
+    st.session_state.setdefault("enable_3d", True)
+    st.session_state.setdefault("engine", None)
+    st.session_state.setdefault("last_status", "idle")
+    st.session_state.setdefault("log_seq", 0)
+    st.session_state.setdefault("log_events", [])
+
+
+def current_engine():
+    return st.session_state.get("engine")
+
+
+def release_engine() -> None:
+    engine = current_engine()
+    if engine is not None:
+        engine.stop()
+    st.session_state["engine"] = None
+    get_engine.clear()
+
+
+def render_control_bar():
+    """Draw the top bar and return the live engine (None until it is built)."""
+    cols = st.columns([1.1, 1.6, 1.6, 1.0, 1.0, 2.2])
+
+    with cols[0]:
+        st.selectbox(
+            "Camera",
+            options=["webcam", "ip"],
+            key="source",
+            help="webcam = this laptop; ip = phone running the IP Webcam app",
+        )
+    with cols[1]:
+        st.text_input(
+            "IP Webcam URL",
+            key="ip_url",
+            placeholder="http://192.168.1.42:8080/video",
+            disabled=st.session_state["source"] != "ip",
+        )
+    with cols[2]:
+        labels = {k: label for k, label, _ in EXERCISE_CHOICES}
+        st.selectbox(
+            "Exercise",
+            options=[k for k, _, enabled in EXERCISE_CHOICES if enabled],
+            format_func=lambda k: labels[k],
+            key="exercise_key",
+        )
+        disabled = [label for _, label, enabled in EXERCISE_CHOICES if not enabled]
+        st.caption("Coming soon: " + ", ".join(d.split(" (")[0] for d in disabled))
+    with cols[3]:
+        st.selectbox("Voice", options=["voxcpm", "gemini"], key="tts")
+
+    engine = current_engine()
+    snap = engine.snapshot() if engine is not None else None
+    # Start is a two-phase button: with no engine it builds one (model load);
+    # with a ready engine it begins the routine. It is disabled while loading,
+    # running or finished so `begin_routine()` can never fire twice.
+    start_disabled = snap is not None and snap.status != "ready"
+
+    with cols[4]:
+        st.write("")
+        if st.button(
+            "▶ Start",
+            key="ctl_start",
+            type="primary",
+            width="stretch",
+            disabled=start_disabled,
+        ):
+            if st.session_state["source"] == "ip" and not st.session_state["ip_url"]:
+                st.error("An IP Webcam URL is required for the ip source.")
+            else:
+                if engine is None:
+                    engine = get_engine(
+                        os.getenv(ENGINE_ENV, "pipeline").lower(), str(_runs_dir())
+                    )
+                    st.session_state["engine"] = engine
+                snap = engine.snapshot()
+                if snap.status == "ready" and snap.routine.t0 is None:
+                    engine.begin_routine()
+                    # begin_routine() flips status to "running" within this same
+                    # script pass, but the Start button's `disabled=` prop above
+                    # was already computed from the pre-click snapshot. Rerun so
+                    # the next pass renders it disabled (same reasoning as the
+                    # ready/error rerun in render_status() below).
+                    st.rerun()
+                elif snap.status == "loading":
+                    st.info("Loading models — Start re-enables when Ready.")
+        st.write("")
+        if st.button("■ Stop", key="ctl_stop", width="stretch"):
+            release_engine()
+            engine = None
+
+    with cols[5]:
+        render_status()
+
+    return engine
+
+
+@st.fragment(run_every=0.5)
+def render_status() -> None:
+    """Status pill, elapsed clock, fps, loading progress and error — polled
+    every 0.5 s so the ~40 s model load is visible without user interaction.
+    Everything is drawn inside this fragment (fragments must not write to
+    containers outside themselves)."""
+    engine = current_engine()
+    snap = engine.snapshot() if engine is not None else None
+    status = snap.status if snap else "idle"
+    emoji, label = status_pill(status)
+    elapsed = fmt_clock(snap.elapsed_s if snap else 0.0)
+    fps = snap.camera.fps if snap else 0.0
+    st.markdown(f"### {emoji} {label}")
+    st.caption(
+        f"elapsed {elapsed} · {fps:.0f} fps · session "
+        f"{engine.session().session_id if engine else '—'}"
+    )
+
+    if snap is not None and snap.status == "loading":
+        with st.status("Loading models…", expanded=True):
+            for step in snap.loading:
+                icon, _ = status_pill(step.status)
+                st.write(f"{icon} **{step.name}** — {step.status} {step.detail}")
+
+    if snap is not None and snap.error:
+        st.error(snap.error)
+
+    # The Start button's `disabled` flag lives outside this fragment; rerun the
+    # whole page once when loading finishes so it re-enables.
+    if status != st.session_state["last_status"]:
+        st.session_state["last_status"] = status
+        if status in ("ready", "error"):
+            st.rerun()
