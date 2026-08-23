@@ -339,7 +339,10 @@ class FakeEngine:
                     ts=ts,
                 )
                 self._events.append(
-                    EventKind.ROUTINE_COMPLETE, STAGE_ROUTINE, CUE_PHRASES["done"], ts=ts
+                    EventKind.ROUTINE_COMPLETE,
+                    STAGE_ROUTINE,
+                    CUE_PHRASES["done"],
+                    ts=ts,
                 )
                 self._events.append(
                     EventKind.LLM_RESULT,
@@ -378,12 +381,42 @@ class FakeEngine:
         """A static-ish H36M-17 rig with a gentle sway, purely for the 3D panel."""
         rig = np.zeros((17, 3), dtype=np.float32)
         heights = [
-            0.0, -0.1, -0.5, -0.9, -0.1, -0.5, -0.9,
-            0.2, 0.45, 0.6, 0.72, 0.42, 0.2, 0.0, 0.42, 0.2, 0.0,
+            0.0,
+            -0.1,
+            -0.5,
+            -0.9,
+            -0.1,
+            -0.5,
+            -0.9,
+            0.2,
+            0.45,
+            0.6,
+            0.72,
+            0.42,
+            0.2,
+            0.0,
+            0.42,
+            0.2,
+            0.0,
         ]
         xs = [
-            0.0, -0.12, -0.14, -0.15, 0.12, 0.14, 0.15,
-            0.0, 0.0, 0.0, 0.0, -0.2, -0.28, -0.3, 0.2, 0.28, 0.3,
+            0.0,
+            -0.12,
+            -0.14,
+            -0.15,
+            0.12,
+            0.14,
+            0.15,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            -0.2,
+            -0.28,
+            -0.3,
+            0.2,
+            0.28,
+            0.3,
         ]
         sway = math.sin(now * 0.8) * 0.04
         for i in range(17):

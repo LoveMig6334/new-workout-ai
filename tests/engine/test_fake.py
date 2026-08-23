@@ -105,7 +105,12 @@ def test_metrics_accumulate_during_holds(tmp_path):
 def test_timeline_matches_the_configured_routine(tmp_path):
     engine, _ = _engine(tmp_path)
     assert [e.kind for e in engine.timeline()] == [
-        "countdown", "hold", "transition", "countdown", "hold", "summary"
+        "countdown",
+        "hold",
+        "transition",
+        "countdown",
+        "hold",
+        "summary",
     ]
 
 

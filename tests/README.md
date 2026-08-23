@@ -1,6 +1,6 @@
 # Tests
 
-Three sections, each runnable on its own with `uv run pytest tests/<section>`.
+Four sections, each runnable on its own with `uv run pytest tests/<section>`.
 
 ## `tests/pipeline/` — shared pose pipeline (82 tests)
 
@@ -15,19 +15,9 @@ The stages every exercise mode runs through. Owns:
 | `test_capture.py` | `capture.py` (webcam thread) |
 | `test_pose2d_smoke.py` | `pose2d.py` (RTMPose, gated on RTMPose weights) |
 | `test_pose3d_smoke.py` | `pose3d.py` (MotionBERT lift, gated on MotionBERT weights + `vendor/motionbert/`) |
-| `test_types.py` | `analysis/types.py` (`PoseFrame`, `RuleViolation`, `RepAnalysis`, `HoldAnalysis`, `LiveSnapshot`) |
-| `test_render.py` | `render.py` (skeleton draw + panel compose, shared by both modes) |
+| `test_types.py` | `analysis/types.py` (`PoseFrame`, `RuleViolation`, `HoldAnalysis`, `LiveSnapshot`) |
 | `test_worker.py` | `feedback/worker.py` (`LLMWorker`, drop-stale + kwargs forwarding) |
-| `test_llm_smoke.py` | `feedback/llm.py` (gated on Qwen weights — covers both `RepAnalysis` and `HoldAnalysis` payloads) |
-
-## `tests/squat/` — original squat-coaching mode (16 tests)
-
-The rep-based FSM and scoring. The code under test is still in `src/analysis/phases.py::SquatFSM` and `src/analysis/rules_squat.py`, but the launcher (`main.py`) no longer routes to it. Tests still run.
-
-| File | Module under test |
-|---|---|
-| `test_phases.py` | `SquatFSM` |
-| `test_rules_squat.py` | `score_rep` |
+| `test_llm_smoke.py` | `feedback/llm.py` (gated on Qwen weights — covers `HoldAnalysis` payloads) |
 
 ## `tests/office_syndrome/` — timed-hold stretches mode (47 tests)
 
@@ -44,6 +34,46 @@ The active launcher mode. Owns the plug-in exercise architecture, per-user calib
 | `test_prompt_th.py` | `feedback/prompt_th.py` hold builders (`build_live_prompt`, `build_hold_summary_prompt`) |
 | `test_exercise_pipeline_smoke.py` | End-to-end: image → Pose2D → Pose3D → `NeckStretchLeft.measure` → `score_frame` (gated on RTMPose weights + `tests/fixtures/neck_stretch_left.jpg`) |
 
+## `tests/engine/` — headless pipeline engine
+
+`PipelineEngine` (`src/engine/engine.py`) is `src/app.py`'s old loop with every
+OpenCV GUI call removed and every piece of state published instead of drawn —
+this is what the dashboard actually runs against. All pure-logic; `test_engine.py`
+exercises the full load → routine → finish lifecycle against fake capture/pose/LLM
+deps, so no weights are needed anywhere in this section.
+
+| File | Module under test |
+|---|---|
+| `test_state.py` | `engine/state.py` (`EngineSnapshot` + per-stage dataclasses, `MetricSeries`) |
+| `test_events.py` | `engine/events.py` (`EventLog`: increasing seq, elapsed-from-origin, `since()`) |
+| `test_session.py` | `engine/session.py` (`SessionPaths`: run directory layout, manifest round-trip) |
+| `test_audio_archive.py` | `engine/audio_archive.py` (`AudioArchive`: sequential clip ids, mp3 encode, slugging) |
+| `test_encode.py` | `engine/encode.py` (`to_jpeg` / `mirror` frame encoding for the UI) |
+| `test_overlay.py` | `engine/overlay.py` (`draw_pose_overlay`, `SKELETON`, mirrored geometry) |
+| `test_timeline.py` | `engine/timeline.py` (`plan_timeline`: routine segment offsets/durations) |
+| `test_fake.py` | `engine/fake.py` (`FakeEngine`: same `PipelineEngine` surface, no weights, for UI rehearsal/tests) |
+| `test_engine.py` | `engine/engine.py` (`PipelineEngine` end-to-end against fake deps: load steps, routine loop, events, snapshots) |
+
+## `tests/webui/` — Streamlit dashboard
+
+The consumer side: `main.py` launches `src/webui/app.py`, which polls a
+`PipelineEngine` (or `FakeEngine`, via `WORKOUT_UI_ENGINE=fake`) through
+`st.fragment` pollers. All pure-logic — driven against `FakeEngine`, never real
+weights or a real camera.
+
+| File | Module under test |
+|---|---|
+| `test_entrypoint.py` | `main.py` (`build_command` / `main` — the `streamlit run` launcher) |
+| `test_nav.py` | `webui/nav.py` (page rail, Minimize CSS) |
+| `test_app_shell.py` | `webui/app.py` (page renders without exceptions, default page, sidebar buttons) |
+| `test_format.py` | `webui/format.py` (`fmt_clock`, `fmt_ms`, `status_pill`) |
+| `test_logdata.py` | `webui/logdata.py` (event-row shaping, stage/kind filters for the Log page) |
+| `test_video_panel.py` | `webui/components/video.py` (camera/pose caption strings) |
+| `test_scoring_panel.py` | `webui/components/scoring.py` (scoring gauge figure) |
+| `test_rig3d.py` | `webui/components/rig3d.py` (3D rig plot, confidence-gated bones) |
+| `test_timeline_panel.py` | `webui/components/timeline.py` (routine timeline figure + live event markers) |
+| `test_audio_panel.py` | `webui/components/audio_panel.py` (voice clip label formatting) |
+
 ## Shared fixtures
 
 `tests/fixtures/` holds JPGs used by smoke tests:
@@ -56,10 +86,11 @@ Smoke tests reference fixtures via `Path(__file__).resolve().parent.parent / "fi
 ## Running
 
 ```bash
-uv run pytest                          # everything (145 tests)
-uv run pytest tests/pipeline           # shared infra only (82)
-uv run pytest tests/squat              # squat mode only (16)
-uv run pytest tests/office_syndrome    # stretches mode only (47)
+uv run pytest                          # everything
+uv run pytest tests/pipeline           # shared pose pipeline only
+uv run pytest tests/office_syndrome    # stretches mode only
+uv run pytest tests/engine             # headless pipeline engine only
+uv run pytest tests/webui              # Streamlit dashboard only
 uv run pytest -k "not smoke"           # skip everything that loads heavy weights
 ```
 

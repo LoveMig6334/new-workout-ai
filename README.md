@@ -1,6 +1,6 @@
 # Workout AI — Real-Time Form Coach (Thai)
 
-Real-time webcam-based form coach for macOS Apple Silicon. The current entry point is a guided neck-stretch routine: four alternating 25-second holds (left, right, left, right) with live Thai coaching and spoken cues. Joint angles are measured **directly from 2D keypoints** (nose / ears / shoulders) — robust to the seated, desk-camera framing where the 3D lift fails (see `CLAUDE.md` → "2D-direct measurement"); the 3D rig on screen is visualization-only. **Squat coaching code** is preserved in the codebase but is not currently wired to the launcher; see `CLAUDE.md` for how to re-enable it.
+Real-time webcam-based form coach for macOS Apple Silicon. The entry point is a Streamlit dashboard (`main.py` → `src/webui/app.py`) driving a guided neck-stretch routine: four alternating 25-second holds (left, right, left, right) with live Thai coaching and spoken cues. Joint angles are measured **directly from 2D keypoints** (nose / ears / shoulders) — robust to the seated, desk-camera framing where the 3D lift fails (see `CLAUDE.md` → "2D-direct measurement"); the 3D rig on screen is visualization-only.
 
 ## Setup
 
@@ -12,19 +12,33 @@ uv run python scripts/download_models.py     # ~6 GB, one-time
 ## Run
 
 ```bash
-uv run python main.py
+uv run python main.py                 # opens the dashboard at http://localhost:8501
 ```
 
-Usage:
+The dashboard has two pages in the left rail (**Home**, **Log**) and a
+**◀ Minimize** button that collapses it.
 
-- **Start screen**: click the on-screen Start button to begin the routine.
-- **Positioning**: stand so the camera clearly sees your head, shoulders, and hips. A humanoid outline guides placement. Hold still for 3 seconds — this window also captures your neutral posture for per-user calibration.
-- **Countdown**: a 3·2·1 countdown plays with a spoken Thai side cue (e.g. "เอียงซ้าย").
-- **Hold (25 s)**: tilt your neck to the indicated side and hold. Live Thai coaching plays during the hold. The 25-second timer counts down in real time regardless of your form — your tilt accuracy drives the live coaching and the set score, not the duration.
-- **Routine**: four sets alternate left → right → left → right. A summary screen shows at the end.
-- **Quit**: press `q` or Esc at any time to exit.
+- **Home** shows the whole pipeline live: the camera feed, the pose model's
+  COCO-17 rig (plus a visualization-only 3D lift), the measured neck angle
+  against its rule-based target band, the Thai coaching text the local LLM
+  produced, the synthesized voice clips (replayable), and a timeline of the
+  entire routine with every event marked where it happened.
+- **Log** holds the full event stream, the angle history chart, the per-set
+  scores and the audio archive — for the live run or any previous one under
+  `runs/`.
 
-**TTS**: spoken cues use Google AI Studio (`gemini-2.5-flash-preview-tts`). Set `google_ai_studio_api_key` in a `.env` file at the repo root. If the key is absent or the request fails, the app falls back to the offline macOS `say -v Kanya` voice automatically.
+Pick the camera source in the control bar: `webcam` (this laptop) or `ip` plus
+the URL printed by the Android **IP Webcam** app, e.g.
+`http://192.168.1.42:8080/video`. Press **▶ Start** to load the models and begin.
+
+Rehearse with no camera and no models:
+
+```bash
+WORKOUT_UI_ENGINE=fake uv run python main.py
+```
+
+Every run writes `runs/<timestamp>/` containing `events.jsonl`, `metrics.csv`,
+`manifest.json` and `audio/` (one MP3 per spoken line).
 
 ### Use a phone as the camera (IP Webcam over LAN)
 
@@ -32,16 +46,14 @@ Install the **IP Webcam** Android app, start its server, and note the URL it sho
 
 ```bash
 uv run python -m camera --url http://192.168.1.104:8080/video                 # preview the stream first (q/Esc to quit)
-uv run python main.py --source ip --url http://192.168.1.104:8080/video       # run the routine on the phone feed
+uv run python main.py                                                         # ip source + URL are chosen in the control bar
 ```
 
-Frames are letterboxed to the app's working size, so pose angles stay correct regardless of the phone's resolution. With no `--source` flag, both entry points default to the local webcam.
+Frames are letterboxed to the app's working size, so pose angles stay correct regardless of the phone's resolution. There is no `--source` flag on `main.py` anymore — only `python -m camera` still takes `--url`.
 
 Diagnostic / debugging:
 
 ```bash
-uv run python src/test_2D_3D.py                                               # live 3-panel view: camera / 2D pose + metrics / 3D rig, with profiling
-uv run python src/test_2D_3D.py --source ip --url http://192.168.1.104:8080/video   # same diagnostic, fed from the phone
 uv run python scripts/profile_pipeline.py                                     # headless per-stage timing (CPU%, ms/stage)
 ```
 
@@ -50,7 +62,7 @@ uv run python scripts/profile_pipeline.py                                     # 
 ```bash
 uv run pytest                       # full test suite
 uv run pytest -k "not smoke"        # skip tests that load heavy model weights
-uv run pytest tests/office_syndrome # one section (pipeline / squat / office_syndrome)
+uv run pytest tests/office_syndrome # one section (pipeline / office_syndrome / engine / webui)
 uv run ruff check                   # lint
 uv run ruff format                  # format
 ```
@@ -68,26 +80,22 @@ The 2D model defaults to the balanced tier on the Neural Engine (54 fps; far mor
 
 ## Acceptance criteria
 
-Shared pipeline (both modes):
+Shared pipeline:
 
 - [x] Skeleton overlay ≥ 25 FPS on M-series (balanced + CoreML ≈ 54 fps; full per-frame infer+lift ≈ 23 ms).
-- [x] 3D rig updates at ≥ 5 Hz (6 Hz in `app`, up to 30 Hz in the diagnostic).
+- [x] 3D rig updates at ≥ 5 Hz (6 Hz in the pipeline engine).
 - [x] Models live in `./models/` and load from disk on subsequent runs.
 
 ### Neck-stretch routine (current launcher mode)
 
 - [x] Guided four-set routine (left, right, left, right) driven by `RoutineFSM` (SETUP → POSITIONING → COUNTDOWN → HOLD → TRANSITION → SUMMARY).
 - [x] 3-second positioning + calibration window captures the user's neutral posture; targets scored as a delta from neutral.
-- [x] Spoken Thai cues at each transition (`GeminiTTS` with macOS `say -v Kanya` offline fallback).
+- [x] Spoken Thai cues at each transition (on-device VoxCPM2 by default, `GeminiTTS` optional, macOS `say -v Kanya` as the last-resort fallback).
 - [x] Hold FSM tracks `IDLE / ENTERING / HOLDING / DRIFTED / COMPLETE` with pause-on-drift timing and a stability penalty on drift count.
 - [x] 100-pt score per set (50 duration / 30 precision / 20 stability) + Thai summary from the on-device VLM.
 - [x] Live Thai nudges during the hold (throttled to ~1 every 3–4 s by Qwen latency).
 - [x] **2D-direct measurement** (nose+shoulders), robust to seated/desk-camera framing where the 3D lift is structurally invalid.
 - [x] **Camera-view gating** — exercise declares `valid_views`; FSM stays IDLE with a "rotate" coaching message in an unsupported view.
-
-### Squat (preserved code, not currently exposed)
-
-The original `SquatFSM` + `rules_squat.score_rep` + `RepAnalysis` flow is intact in the codebase. The Thai LLM still handles `RepAnalysis` payloads via the dispatch in `ThaiCoachLLM.generate`. The acceptance bar from the original spec — ±1 rep over a 10-rep set, 2–3 sentence Thai feedback within 3 s of rep completion — is unchanged on the code path, but no entry point currently routes to it.
 
 Design specs:
 
