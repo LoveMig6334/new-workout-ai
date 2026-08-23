@@ -30,6 +30,20 @@ def render(engine) -> None:
 
 
 def _render_live(engine) -> None:
+    # `log_seq`/`log_events` accumulate across reruns so the 1 s fragment below
+    # only pulls the events newer than the last tick. Both are process-global
+    # session_state keys, but a new engine (Stop -> Start, or a fresh engine
+    # built without a Stop) starts its own EventLog back at seq 0 — without
+    # this reset the accumulator keeps the previous engine's stale rows and
+    # silently stalls until the new engine's event count exceeds the old
+    # engine's. Keyed on engine identity rather than `session().session_id`:
+    # FakeEngine always reports the same "fake-session" id, so identity is the
+    # only signal that reliably distinguishes one engine build from the next.
+    if st.session_state.get("log_engine") is not engine:
+        st.session_state["log_engine"] = engine
+        st.session_state["log_seq"] = 0
+        st.session_state["log_events"] = []
+
     session = engine.session()
 
     @st.fragment(run_every=1.0)
@@ -111,8 +125,10 @@ def _render_body(rows, frame, clips, manifest, session, set_scores=()) -> None:
 
 
 def _render_downloads(session) -> None:
-    """Rendered once per page run, outside any fragment. Files are read lazily
-    so a missing artifact simply hides its button."""
+    """Rendered once per page run, outside any fragment. Files are read once
+    per page render (not once per second, since this sits outside the 1 s
+    fragment above) — `read_bytes()` still runs eagerly on every full rerun, a
+    missing artifact just hides its button instead of raising."""
     st.subheader("Downloads")
     dl = st.columns(3)
     artifacts = (

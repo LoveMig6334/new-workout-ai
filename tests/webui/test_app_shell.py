@@ -67,8 +67,58 @@ def test_control_bar_start_button_begins_the_routine():
     at = _run()
     start = next(b for b in at.button if b.key == "ctl_start")
     start.click().run()
+    assert not at.exception
     engine = at.session_state["engine"]
     assert engine.snapshot().routine.t0 is not None
+
+
+def test_switching_to_log_after_start_renders_without_exceptions():
+    """The Log page's live-view body (`_render_live` / `_render_downloads`)
+    only ever executes once an engine exists; a page-switch test that never
+    starts a routine (like test_clicking_log_switches_the_page) can't catch a
+    panel raising inside that branch."""
+    at = _run()
+    next(b for b in at.button if b.key == "ctl_start").click().run()
+    log_button = next(b for b in at.sidebar.button if "Log" in b.label)
+    log_button.click().run()
+    assert not at.exception
+    assert at.session_state["page"] == "log"
+
+
+def test_log_accumulator_resets_when_the_engine_changes():
+    """Regression test for the Log page showing the PREVIOUS run's events
+    after Stop -> Start: `log_seq`/`log_events` used to be reset only by
+    `init_state()`'s `setdefault`, which is a no-op after the first run, so a
+    second engine's events were appended on top of (or masked behind, if the
+    old `log_seq` was already past the new engine's event count) the first
+    engine's stale rows. `_render_live` now resets both whenever the engine
+    identity changes."""
+    at = _run()
+    next(b for b in at.button if b.key == "ctl_start").click().run()
+    next(b for b in at.sidebar.button if "Log" in b.label).click().run()
+    assert not at.exception
+
+    engine1 = at.session_state["log_engine"]
+    events_after_run1 = at.session_state["log_events"]
+    assert engine1 is at.session_state["engine"]
+    assert len(events_after_run1) > 0
+
+    next(b for b in at.button if b.key == "ctl_stop").click().run()
+    assert not at.exception  # exercises the recorded-session branch too
+
+    next(b for b in at.button if b.key == "ctl_start").click().run()
+    assert not at.exception
+    engine2 = at.session_state["engine"]
+    assert engine2 is not engine1  # Stop -> Start built a genuinely new engine
+
+    # The accumulator must have followed the new engine: a fresh list object
+    # (not the first engine's rows, mutated or left untouched), tracking
+    # engine2, containing exactly engine2's own events.
+    events_after_run2 = at.session_state["log_events"]
+    assert events_after_run2 is not events_after_run1
+    assert at.session_state["log_engine"] is engine2
+    assert at.session_state["log_seq"] == engine2.events_since(0)[-1].seq
+    assert len(events_after_run2) == len(engine2.events_since(0))
 
 
 def test_start_is_disabled_and_inert_once_the_routine_is_running():

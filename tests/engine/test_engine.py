@@ -448,3 +448,55 @@ def test_stop_before_start_is_safe_and_idempotent(tmp_path):
     engine.stop()
     assert engine.snapshot().status == "stopped"
     assert engine._thread is None
+
+
+def test_calibration_succeeds_with_enough_clean_frames(tmp_path):
+    """`_fast_config`'s position_hold_s=0.1 s never gathers the >= 30 clean
+    frames `calibrate_from_samples` requires (the loop is capped at 30 fps, so
+    0.1 s of POSITIONING yields only a handful of samples), so the SUCCESSFUL
+    calibration branch — where `baseline` becomes a real BaselinePose and
+    every subsequent measure() turns baseline-relative — was never exercised
+    by any test. position_hold_s=1.5 s here is long enough at 30 fps to clear
+    the 30-sample floor and flip the branch.
+
+    Do NOT assert on the resulting score: the fixture's pose is static, so a
+    real calibration adopts it as the user's own neutral and the measured
+    delta collapses towards 0, which happens to score low (20/100) against
+    NeckStretchLeft's target. That is a known artifact of a static synthetic
+    pose being used as both the sample and the probe, not a bug — asserting
+    on it would pin the artifact instead of the calibration behavior this
+    test exists to cover.
+    """
+    cfg = EngineConfig(
+        runs_dir=tmp_path,
+        enable_3d=False,
+        live_submit_interval_s=0.05,
+        routine=RoutineConfig(
+            hold_s=0.3,
+            order=("left", "right"),
+            position_hold_s=1.5,
+            countdown_s=1,
+            transition_s=0.1,
+            summary_s=0.1,
+        ),
+    )
+    engine = PipelineEngine(cfg, deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        deadline = time.monotonic() + 10.0
+        while (
+            time.monotonic() < deadline
+            and EventKind.CALIBRATED.value
+            not in [e.kind for e in engine.events_since(0)]
+            and EventKind.CALIBRATION_FAILED.value
+            not in [e.kind for e in engine.events_since(0)]
+        ):
+            time.sleep(0.02)
+        kinds = [e.kind for e in engine.events_since(0)]
+        assert kinds.count(EventKind.CALIBRATED.value) == 1
+        assert EventKind.CALIBRATION_FAILED.value not in kinds
+        assert engine.snapshot().scoring.baseline_tilt_deg is not None
+    finally:
+        engine.stop()

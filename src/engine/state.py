@@ -25,7 +25,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 @dataclass(frozen=True)
 class LoadStep:
     name: str
-    status: str = "pending"  # pending | loading | ok | failed
+    status: str = "pending"  # pending | loading | ok | skipped | failed
     detail: str = ""
 
 

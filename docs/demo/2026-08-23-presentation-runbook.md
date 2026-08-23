@@ -10,9 +10,12 @@ laptop.
    "BLOCKING" is red, fix it now (each row prints the exact command to run);
    do not walk on stage with a blocking row still red.
 2. `uv run python main.py`, press **▶ Start**, run one full 4-set routine.
-   This warms the CoreML cache, the MLX kernels and the TTS voice; the second
-   run is noticeably faster and the coaching voice is noticeably more
-   responsive.
+   With the real engine this is a two-click Start: the first click builds and
+   loads the models (~40 s, button disabled while loading); once the status
+   pill flips to Ready, press **▶ Start** again to actually begin the
+   routine. This warms the CoreML cache, the MLX kernels and the TTS voice;
+   the second run is noticeably faster and the coaching voice is noticeably
+   more responsive.
 3. Volume up. The coach speaks Thai through the laptop speakers.
 4. Close other camera apps (Zoom, Photo Booth, another browser tab with
    camera access) — they hold the device and the dashboard's camera panel
@@ -46,7 +49,7 @@ laptop.
 | Beat | What to say | What to point at |
 |---|---|---|
 | Setup | "Office-syndrome stretch coach — everything runs on this laptop, nothing leaves the machine." | Control bar |
-| Start | Press ▶ Start, sit in frame | Camera panel |
+| Start | Press ▶ Start (models are already warm from the run-through above, so this click begins the routine directly — on a cold process you'd need a second click once Ready), sit in frame | Camera panel |
 | Pose | "RTMPose on the Neural Engine, 17 keypoints, ~18 ms a frame." | Pose panel + latency badge |
 | 3D | "MotionBERT lifts a 3D rig — we keep it for visualization; the angles come from the 2D keypoints because the 3D lift is unreliable for seated desk framing." | 3D panel (drag it if you rehearsed it working) |
 | Angles | "The rule base measures head tilt against your own calibrated neutral, with a tolerance band." Tilt out of the band deliberately. | Gauge going amber |
@@ -59,11 +62,13 @@ laptop.
 
 **Press ■ Stop before switching Camera, Voice, or Exercise in the control
 bar.** The running engine is a long-lived process holding ~6 GB of loaded
-weights; it is cached on the camera/runs-dir pair, not on every control-bar
-field, so changing the Camera, Voice, or Exercise selector while a session is
-live changes nothing until you stop and restart. If you switch a selector
-mid-routine and nothing happens, that is expected — press Stop, change the
-selector, press Start again.
+weights; it is cached on the engine-kind/runs-dir pair (kind is fake or real),
+not on every control-bar field — the Camera/Voice/Exercise selectors are read
+from session_state once, when the engine is built, and simply never re-read
+after that. So changing the Camera, Voice, or Exercise selector while a
+session is live changes nothing until you stop and restart. If you switch a
+selector mid-routine and nothing happens, that is expected — press Stop,
+change the selector, press Start again.
 
 ## Fallback ladder
 

@@ -47,6 +47,18 @@ def _config_from_state() -> EngineConfig:
     )
 
 
+# Process-wide registry of every engine `get_engine()` has built, tracked
+# independently of `session_state`. `st.cache_resource` is a process-wide
+# singleton but `session_state` is per browser session: a page reload gives a
+# fresh session with `engine=None` while the cached engine keeps running.
+# Without this registry, `release_engine()` on that fresh session would see
+# `engine is None`, skip `stop()`, and only clear the cache — orphaning a live
+# engine (camera + ~6 GB of weights + three daemon threads). One engine at a
+# time is the expected shape for this demo app (not a pool), so a flat list
+# that `release_engine()` fully drains is enough.
+_live_engines: list = []
+
+
 @st.cache_resource(show_spinner=False)
 def get_engine(kind: str, runs_dir: str):
     """One engine per (kind, runs dir). The cache key is deliberately *not* the
@@ -62,6 +74,7 @@ def get_engine(kind: str, runs_dir: str):
     else:
         engine = PipelineEngine(cfg)
     engine.start()
+    _live_engines.append(engine)
     return engine
 
 
@@ -77,6 +90,7 @@ def init_state() -> None:
     st.session_state.setdefault("last_status", "idle")
     st.session_state.setdefault("log_seq", 0)
     st.session_state.setdefault("log_events", [])
+    st.session_state.setdefault("log_engine", None)
 
 
 def current_engine():
@@ -84,10 +98,14 @@ def current_engine():
 
 
 def release_engine() -> None:
-    engine = current_engine()
-    if engine is not None:
-        engine.stop()
+    """Stop and drop every engine `get_engine()` has ever built in this
+    process, not just the one (if any) referenced by this browser session's
+    `session_state`. See `_live_engines` above: session_state can lag or miss
+    the live engine entirely (browser reload), and trusting it there leaves a
+    running engine orphaned instead of stopped."""
     st.session_state["engine"] = None
+    while _live_engines:
+        _live_engines.pop().stop()
     get_engine.clear()
 
 

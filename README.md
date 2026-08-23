@@ -91,14 +91,15 @@ Shared pipeline:
 - [x] Guided four-set routine (left, right, left, right) driven by `RoutineFSM` (SETUP → POSITIONING → COUNTDOWN → HOLD → TRANSITION → SUMMARY).
 - [x] 3-second positioning + calibration window captures the user's neutral posture; targets scored as a delta from neutral.
 - [x] Spoken Thai cues at each transition (on-device VoxCPM2 by default, `GeminiTTS` optional, macOS `say -v Kanya` as the last-resort fallback).
-- [x] Hold FSM tracks `IDLE / ENTERING / HOLDING / DRIFTED / COMPLETE` with pause-on-drift timing and a stability penalty on drift count.
+- [x] Each set is a fixed 25 s wall-clock hold; the engine accumulates in-target time and counts drift edges directly per frame (`score_frame` + `score_hold`), with a stability penalty on drift count. The timer does **not** pause when form drifts. (`HoldFSM`'s `IDLE / ENTERING / HOLDING / DRIFTED / COMPLETE` lifecycle, with pause-on-drift timing, is preserved infrastructure — not driven by this routine.)
 - [x] 100-pt score per set (50 duration / 30 precision / 20 stability) + Thai summary from the on-device VLM.
 - [x] Live Thai nudges during the hold (throttled to ~1 every 3–4 s by Qwen latency).
 - [x] **2D-direct measurement** (nose+shoulders), robust to seated/desk-camera framing where the 3D lift is structurally invalid.
-- [x] **Camera-view gating** — exercise declares `valid_views`; FSM stays IDLE with a "rotate" coaching message in an unsupported view.
+- [x] **Camera-view gating** — exercise declares `valid_views`; an out-of-view frame simply isn't scored (no in-target time accrues) and the pose panel shows a "rotate to face the camera" badge, rather than pausing an FSM state.
 
 Design specs:
 
+- [Streamlit demo dashboard](docs/superpowers/specs/2026-08-23-streamlit-demo-dashboard-design.md) — current entry point.
 - [Office syndrome stretches](docs/superpowers/specs/2026-05-22-office-syndrome-stretches-design.md) — current launcher mode.
-- [3D scoring upgrade](docs/superpowers/specs/2026-05-19-3d-scoring-design.md).
-- [Original squat coach](docs/superpowers/specs/2026-05-18-pose-form-coach-design.md).
+- [3D scoring upgrade](docs/superpowers/specs/2026-05-19-3d-scoring-design.md) — historical; superseded for stretches by the 2D-direct decision (kept for the parked squat path).
+- [Original squat coach](docs/superpowers/specs/2026-05-18-pose-form-coach-design.md) — historical; squat mode is parked, not wired to the entry point.
