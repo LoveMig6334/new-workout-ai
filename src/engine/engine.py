@@ -1,0 +1,994 @@
+"""PipelineEngine — the whole neck-stretch pipeline on a daemon thread.
+
+This is `src/app.py`'s loop with every OpenCV GUI call removed and every piece of
+state published instead of drawn. It owns the camera, the models, the RoutineFSM,
+the scoring accumulation, the LLM worker and the TTS worker; it publishes an
+immutable EngineSnapshot, an append-only EventLog and a MetricSeries.
+
+The `EngineDeps` injection seam exists so the whole thing can be exercised in a
+test with no weights on disk.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+from analysis.angles import L_HIP, L_SHOULDER, NOSE, R_HIP, R_SHOULDER
+from analysis.camera_view import classify_view
+from analysis.rules_hold import score_frame, score_hold
+from analysis.types import (
+    HoldAnalysis,
+    HoldState,
+    LiveSnapshot,
+    PoseFrame,
+    RuleViolation,
+)
+from calibration import BaselinePose, CalibrationError, calibrate_from_samples
+from engine.audio_archive import AudioArchive, encode_mp3
+from engine.encode import mirror, to_jpeg
+from engine.events import (
+    STAGE_CAMERA,
+    STAGE_LLM,
+    STAGE_POSE,
+    STAGE_ROUTINE,
+    STAGE_SCORING,
+    STAGE_SYSTEM,
+    STAGE_VOICE,
+    EventKind,
+    EventLog,
+)
+from engine.overlay import draw_pose_overlay, h36m_joint_confidences
+from engine.session import SessionPaths
+from engine.state import (
+    CameraStage,
+    EngineSnapshot,
+    LLMStage,
+    LoadStep,
+    MetricSeries,
+    PoseStage,
+    RoutineStage,
+    ScoringStage,
+    VoiceStage,
+)
+from engine.timeline import plan_timeline
+from exercises.neck_stretch import NeckStretchLeft, NeckStretchRight
+from feedback.prompt_th import build_hold_summary_prompt, build_live_prompt
+from feedback.worker import LLMWorker
+from routine import (
+    EV_COUNTDOWN,
+    EV_POSITION_OK,
+    EV_ROUTINE_COMPLETE,
+    EV_SET_COMPLETE,
+    EV_SET_STARTED,
+    EV_SWITCH_SIDES,
+    RoutineConfig,
+    RoutineFSM,
+    RoutinePhase,
+)
+
+_REQUIRED_KPS = (NOSE, L_SHOULDER, R_SHOULDER, L_HIP, R_HIP)
+_KP_FLOOR = 0.3
+_LIFT_INTERVAL_S = 1.0 / 6.0
+_FRAME_PERIOD_S = 1.0 / 30.0
+_JPEG_INTERVAL_S = 1.0 / 12.0  # UI polls video at ~8 Hz; encoding faster is waste
+
+# Fixed Thai cue phrases, pre-synthesized at startup so they play instantly.
+CUE_PHRASES = {
+    "count_3": "สาม",
+    "count_2": "สอง",
+    "count_1": "หนึ่ง",
+    "start_left": "เริ่มยืดคอไปทางซ้าย ค่อย ๆ เอียงศีรษะ",
+    "start_right": "เริ่มยืดคอไปทางขวา ค่อย ๆ เอียงศีรษะ",
+    "switch_left": "เปลี่ยนไปยืดด้านซ้าย",
+    "switch_right": "เปลี่ยนไปยืดด้านขวา",
+    "done": "เยี่ยมมาก ทำครบทุกเซ็ตแล้ว",
+    "face_camera": "กรุณาหันหน้าเข้าหากล้อง",
+}
+
+SUPPORTED_EXERCISES = ("neck_stretch",)
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    source: str = "webcam"
+    url: Optional[str] = None
+    width: int = 1280
+    height: int = 720
+    tts: str = "voxcpm"
+    tts_timesteps: int = 10
+    exercise_key: str = "neck_stretch"
+    routine: RoutineConfig = field(default_factory=RoutineConfig)
+    runs_dir: Path = Path("runs")
+    enable_3d: bool = True
+    jpeg_max_width: int = 960
+    jpeg_quality: int = 72
+    live_submit_interval_s: float = 2.5
+
+    def validate(self) -> "EngineConfig":
+        if self.source == "ip" and not self.url:
+            raise ValueError(
+                "source 'ip' requires a url (e.g. http://192.168.1.42:8080/video)"
+            )
+        if self.exercise_key not in SUPPORTED_EXERCISES:
+            raise ValueError(
+                f"exercise '{self.exercise_key}' is not implemented yet; "
+                f"supported: {', '.join(SUPPORTED_EXERCISES)}"
+            )
+        return self
+
+
+@dataclass(frozen=True)
+class EngineDeps:
+    """Factories for everything heavy. Swapped wholesale in tests."""
+
+    make_capture: Callable[[EngineConfig], object]
+    make_pose2d: Callable[[], object]
+    make_pose3d: Callable[[], tuple]
+    make_llm: Callable[[], object]
+    make_tts: Callable[[EngineConfig], object]
+    audio_player: Optional[Callable[[bytes, str], None]] = None
+    encoder: Callable[..., bool] = encode_mp3
+
+
+def default_deps() -> EngineDeps:
+    """The real pipeline. Imports are deferred so tests never touch the weights."""
+
+    def _capture(cfg: EngineConfig):
+        from camera import build_capture
+
+        return build_capture(cfg.source, cfg.url, width=cfg.width, height=cfg.height)
+
+    def _pose2d():
+        from pose2d import Pose2D
+
+        return Pose2D()
+
+    def _pose3d():
+        try:
+            from pose3d import Pose3D, Pose3DBuffer, coco17_to_h36m17
+
+            return Pose3D(), Pose3DBuffer, coco17_to_h36m17
+        except Exception:
+            return None, None, None
+
+    def _llm():
+        from feedback.llm import ThaiCoachLLM
+
+        return ThaiCoachLLM()
+
+    def _tts(cfg: EngineConfig):
+        from feedback.tts import GeminiTTS
+
+        if cfg.tts == "gemini":
+            return GeminiTTS()
+        from feedback.voxcpm_tts import VoxCPMTTS
+
+        tts = VoxCPMTTS(timesteps=cfg.tts_timesteps)
+        if not tts.available:
+            return GeminiTTS()
+        tts.warmup()
+        return tts
+
+    return EngineDeps(
+        make_capture=_capture,
+        make_pose2d=_pose2d,
+        make_pose3d=_pose3d,
+        make_llm=_llm,
+        make_tts=_tts,
+    )
+
+
+class _TimedLLM:
+    """Wraps ThaiCoachLLM so the worker thread reports latency + text without
+    LLMWorker having to know about events.
+
+    `LLMWorker._loop` swallows exceptions from generate() and stores
+    "[LLM error: ...]" as the latest text, so without the except branch below a
+    failing model would leave `LLMStage.busy` stuck at True forever. We report
+    the same error text through on_result, then re-raise so the worker's own
+    handling is unchanged."""
+
+    def __init__(self, llm, on_result):
+        self._llm = llm
+        self._on_result = on_result
+
+    def generate(self, payload, **kwargs):
+        t0 = time.perf_counter()
+        try:
+            text = self._llm.generate(payload, **kwargs)
+        except Exception as e:
+            self._on_result(
+                payload, f"[LLM error: {e}]", (time.perf_counter() - t0) * 1000.0
+            )
+            raise
+        self._on_result(payload, text, (time.perf_counter() - t0) * 1000.0)
+        return text
+
+
+class PipelineEngine:
+    """Owns the pipeline. Call start(), then begin_routine() when the user hits
+    Start; read state with snapshot() / events_since() / metrics()."""
+
+    def __init__(
+        self,
+        config: EngineConfig,
+        deps: Optional[EngineDeps] = None,
+        session: Optional[SessionPaths] = None,
+    ):
+        self.config = config.validate()
+        self._deps = deps or default_deps()
+        self._session = session or SessionPaths.create(config.runs_dir)
+        self._events = EventLog(path=self._session.events_path)
+        self._metrics = MetricSeries()
+        self._archive = AudioArchive(
+            self._session.audio_dir, encoder=self._deps.encoder
+        )
+        self._timeline = plan_timeline(config.routine)
+
+        self._lock = threading.Lock()
+        self._snapshot = EngineSnapshot.empty()
+        self._thread: Optional[threading.Thread] = None
+        self._running = False
+        self._start_requested = False
+        self._stopped = False
+
+        # Pipeline objects, populated by _load().
+        self._cap = None
+        self._pose = None
+        self._lifter = None
+        self._buffer_cls = None
+        self._coco_to_h36m = None
+        self._llm_worker: Optional[LLMWorker] = None
+        self._tts_worker = None
+        self._exercises = {"left": NeckStretchLeft(), "right": NeckStretchRight()}
+
+        # Mutable stage state, published under _lock.
+        self._load_steps: list[LoadStep] = [
+            LoadStep(n) for n in ("camera", "pose2d", "pose3d", "llm", "tts")
+        ]
+        self._status = "idle"
+        self._error: Optional[str] = None
+        self._llm_stage = LLMStage()
+        self._voice_stage = VoiceStage(engine=config.tts)
+        self._snap_seq = 0
+
+    # ---------------------------------------------------------------- public
+
+    def start(self) -> None:
+        """Spawn the pipeline thread. One-shot: a stopped engine, or one whose
+        thread is still alive, is never restarted — build a new PipelineEngine
+        instead. (Re-running would open a second camera + second LLM worker.)"""
+        if self._stopped or (self._thread is not None and self._thread.is_alive()):
+            return
+        self._running = True
+        self._thread = threading.Thread(
+            target=self._run, name="PipelineEngine", daemon=True
+        )
+        self._thread.start()
+
+    def begin_routine(self) -> None:
+        self._start_requested = True
+
+    def stop(self) -> None:
+        """Idempotent. Blocks until the pipeline thread has fully unwound —
+        including a `_load()` that is mid-way through a slow model load — so
+        teardown never races a loader that is about to create a worker."""
+        self._running = False
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            while thread.is_alive():
+                thread.join(1.0)
+        self._teardown()
+
+    def snapshot(self) -> EngineSnapshot:
+        with self._lock:
+            return self._snapshot
+
+    def events_since(self, seq: int):
+        return self._events.since(seq)
+
+    def metrics(self) -> MetricSeries:
+        return self._metrics
+
+    def session(self) -> SessionPaths:
+        return self._session
+
+    def timeline(self):
+        return self._timeline
+
+    def clips(self):
+        return self._archive.clips()
+
+    # --------------------------------------------------------------- private
+
+    def _set_step(self, name: str, status: str, detail: str = "") -> None:
+        self._load_steps = [
+            LoadStep(s.name, status, detail) if s.name == name else s
+            for s in self._load_steps
+        ]
+
+    def _run(self) -> None:
+        try:
+            self._load()
+        except Exception as exc:  # pragma: no cover - environment dependent
+            self._status = "error"
+            self._error = str(exc)
+            self._events.append(EventKind.ERROR, STAGE_SYSTEM, str(exc))
+            self._publish_idle()
+            return
+        if not self._running:
+            return  # stop() arrived during _load(); _aborted() already published
+        try:
+            self._loop()
+        except Exception as exc:  # pragma: no cover - environment dependent
+            self._status = "error"
+            self._error = str(exc)
+            self._events.append(EventKind.ERROR, STAGE_SYSTEM, str(exc))
+            self._publish_idle()
+
+    def _aborted(self) -> bool:
+        """True once stop() was called mid-load. Each load step checks this so
+        a stop during a 30 s model load returns promptly and, crucially, never
+        goes on to spawn the LLM/TTS worker threads after teardown ran."""
+        if self._running:
+            return False
+        self._status = "stopped"
+        self._publish_idle()
+        return True
+
+    def _load(self) -> None:
+        self._status = "loading"
+        self._publish_idle()
+
+        self._set_step("camera", "loading")
+        self._publish_idle()
+        self._cap = self._deps.make_capture(self.config)
+        self._cap.start()
+        self._set_step("camera", "ok", self.config.url or "device 0")
+        self._events.append(
+            EventKind.CAMERA_CONNECTED, STAGE_CAMERA, self.config.source
+        )
+        self._publish_idle()
+        if self._aborted():
+            return
+
+        self._set_step("pose2d", "loading")
+        self._publish_idle()
+        self._pose = self._deps.make_pose2d()
+        self._set_step("pose2d", "ok", "RTMPose-m + YOLOX-m (CoreML)")
+        self._publish_idle()
+        if self._aborted():
+            return
+
+        self._set_step("pose3d", "loading")
+        self._publish_idle()
+        if self.config.enable_3d:
+            self._lifter, self._buffer_cls, self._coco_to_h36m = (
+                self._deps.make_pose3d()
+            )
+            if self._lifter is None:
+                self._set_step("pose3d", "failed", "MotionBERT unavailable")
+            else:
+                self._set_step("pose3d", "ok", "MotionBERT-Lite (visualization only)")
+        else:
+            self._set_step("pose3d", "skipped", "disabled")
+        self._publish_idle()
+        if self._aborted():
+            return
+
+        self._set_step("llm", "loading")
+        self._publish_idle()
+        llm = self._deps.make_llm()
+        llm.warmup()
+        if self._aborted():
+            return
+        self._llm_worker = LLMWorker(_TimedLLM(llm, self._on_llm_result))
+        self._llm_worker.start()
+        self._set_step("llm", "ok", "Qwen3.5-4B mxfp4")
+        self._publish_idle()
+        if self._aborted():
+            return
+
+        self._set_step("tts", "loading")
+        self._publish_idle()
+        from feedback.tts import TTSWorker
+
+        tts_worker = TTSWorker(
+            self._deps.make_tts(self.config),
+            on_clip=self._on_clip,
+            player=self._deps.audio_player,
+            on_play=self._on_play,
+        )
+        tts_worker.precache(CUE_PHRASES)
+        if self._aborted():
+            return
+        self._tts_worker = tts_worker
+        self._tts_worker.start()
+        self._set_step("tts", "ok", self.config.tts)
+
+        self._status = "ready"
+        self._events.append(EventKind.MODEL_LOADED, STAGE_SYSTEM, "all models ready")
+        self._publish_idle()
+
+    def _on_llm_result(self, payload, text: str, latency_ms: float) -> None:
+        kind = "summary" if isinstance(payload, HoldAnalysis) else "live"
+        with self._lock:
+            self._llm_stage = replace(
+                self._llm_stage,
+                results=self._llm_stage.results + 1,
+                busy=False,
+                last_kind=kind,
+                last_text=text,
+                last_latency_ms=latency_ms,
+            )
+        self._events.append(
+            EventKind.LLM_RESULT,
+            STAGE_LLM,
+            text,
+            data={"kind": kind, "latency_ms": round(latency_ms, 1)},
+        )
+
+    def _on_clip(
+        self, audio: bytes, suffix: str, kind: str, text: str, key: Optional[str]
+    ) -> None:
+        """TTSWorker synthesis hook: archive only. Cues arrive here at precache
+        time (before t0), so this must NOT emit TTS_CUE/TTS_SPEAK — those are
+        play-time facts and live in _on_play. Cue files are named after their
+        key (`0001_cue_count_3.mp3`) instead of a Thai-text slug."""
+        clip = self._archive.save(
+            audio, suffix, kind, text, ts=time.monotonic(), slug=key
+        )
+        with self._lock:
+            self._voice_stage = replace(
+                self._voice_stage, last_clip=clip, clips=self._archive.clips()
+            )
+        self._events.append(
+            EventKind.AUDIO_SAVED,
+            STAGE_VOICE,
+            text,
+            data={"clip_id": clip.clip_id, "kind": kind, "key": key, "path": clip.path},
+        )
+
+    def _on_play(self, kind: str, text: str, key: Optional[str], started: bool) -> None:
+        """TTSWorker playback hook (worker thread). Fires with started=True just
+        before the speaker opens and started=False when playback returns, so the
+        event timestamps line up with what the user actually heard and the
+        VoiceStage.speaking flag is true only while audio is audible."""
+        with self._lock:
+            self._voice_stage = replace(self._voice_stage, speaking=started)
+        if not started:
+            return
+        self._events.append(
+            EventKind.TTS_CUE if kind == "cue" else EventKind.TTS_SPEAK,
+            STAGE_VOICE,
+            text,
+            data={"kind": kind, "key": key},
+        )
+
+    def _teardown(self) -> None:
+        if self._stopped:
+            return
+        self._stopped = True
+        for obj, method in (
+            (self._llm_worker, "stop"),
+            (self._tts_worker, "stop"),
+            (self._cap, "stop"),
+        ):
+            if obj is not None:
+                try:
+                    getattr(obj, method)()
+                except Exception:
+                    pass
+        try:
+            self._metrics.to_csv(self._session.metrics_path)
+            self._archive.write_index()
+        except Exception:
+            pass
+        if self._status not in ("finished", "error"):
+            self._status = "stopped"
+            self._publish_idle()
+
+    def _loop(self) -> None:
+        cfg = self.config
+        fsm = RoutineFSM(cfg.routine)
+
+        baseline: Optional[BaselinePose] = None
+        calib_samples: list = []
+        set_analyses: list[HoldAnalysis] = []
+        cur: Optional[dict] = None
+
+        last_processed_ts = -1.0
+        kps = np.zeros((17, 2), dtype=np.float32)
+        scores = np.zeros((17,), dtype=np.float32)
+        view = classify_view(kps, scores)
+        pose_ready = False
+        infer_ms = 0.0
+        lift_ms = 0.0
+        last_rig = None
+        last_lift_ts = 0.0
+        last_jpeg_ts = 0.0
+        cam_jpeg = None
+        overlay_jpeg = None
+        frame_times: list[float] = []
+        frame_seq = 0
+
+        last_frame_ts = time.monotonic()
+        last_live_submit = 0.0
+        last_spoken = ""
+        view_bad_since: Optional[float] = None
+        view_nudge_ts = 0.0
+        summary_submit_ts = 0.0
+        spoke_summary = False
+        pre_summary_text = ""
+        summary_text = ""
+        t0: Optional[float] = None
+
+        while self._running:
+            read = self._cap.read_latest_with_ts(timeout=2.0)
+            now = time.monotonic()
+            if read is None:
+                self._events.append(
+                    EventKind.CAMERA_LOST, STAGE_CAMERA, "no frame for 2s"
+                )
+                self._status = "error"
+                self._error = "camera stopped delivering frames"
+                self._publish_idle()
+                return
+            frame, frame_ts = read
+
+            if frame_ts != last_processed_ts:
+                last_processed_ts = frame_ts
+                frame_seq += 1
+                t_infer = time.perf_counter()
+                kps, scores = self._pose.infer(frame)
+                infer_ms = (time.perf_counter() - t_infer) * 1000.0
+                view = classify_view(kps, scores)
+                pose_ready = self._pose_ready(scores, view)
+                if self._buf3d is not None:
+                    self._buf3d.push(self._coco_to_h36m(kps, scores))
+                frame_times.append(now)  # one entry per NEW camera frame -> fps
+                frame_times = [t for t in frame_times if now - t < 1.0]
+
+            if (
+                self._buf3d is not None
+                and self._buf3d.ready()
+                and (now - last_lift_ts) >= _LIFT_INTERVAL_S
+            ):
+                t_lift = time.perf_counter()
+                try:
+                    last_rig = self._buf3d.lift(frame.shape[0], frame.shape[1])
+                except Exception as exc:  # pragma: no cover - MPS dependent
+                    self._events.append(EventKind.ERROR, STAGE_POSE, f"3D lift: {exc}")
+                lift_ms = (time.perf_counter() - t_lift) * 1000.0
+                last_lift_ts = now
+
+            if now - last_jpeg_ts >= _JPEG_INTERVAL_S:
+                cam_jpeg = to_jpeg(mirror(frame), cfg.jpeg_max_width, cfg.jpeg_quality)
+                overlay_jpeg = to_jpeg(
+                    draw_pose_overlay(frame, kps, scores),
+                    cfg.jpeg_max_width,
+                    cfg.jpeg_quality,
+                )
+                last_jpeg_ts = now
+
+            side = fsm.current_side
+            view_ok = view in self._exercises["left"].target.valid_views
+            in_target = False
+            violations: list[RuleViolation] = []
+            measured_deg = float("nan")
+            if fsm.phase is RoutinePhase.HOLD and side is not None and view_ok:
+                ex = self._exercises[side]
+                pf = PoseFrame(now, kps, scores, frame.shape[:2])
+                measured = ex.measure(pf, baseline=baseline)
+                measured_deg = float(measured.get("head_lateral_tilt", float("nan")))
+                in_target, violations = score_frame(ex.target, measured)
+
+            if fsm.phase is RoutinePhase.POSITIONING and pose_ready:
+                calib_samples.append((kps, scores))
+
+            if self._start_requested:
+                self._start_requested = False
+                fsm.start(now)
+                self._status = "running"
+                self._events.set_origin(now)
+                self._events.append(
+                    EventKind.SESSION_START, STAGE_ROUTINE, "routine started"
+                )
+
+            for ev in fsm.update(now, pose_ready, in_target):
+                if ev.kind == EV_POSITION_OK:
+                    t0 = now
+                    self._events.append(
+                        EventKind.POSITION_OK, STAGE_ROUTINE, "ตำแหน่งพร้อม"
+                    )
+                    try:
+                        baseline = calibrate_from_samples(
+                            calib_samples, min_clean_frames=30
+                        )
+                        self._events.append(
+                            EventKind.CALIBRATED,
+                            STAGE_SCORING,
+                            f"neutral tilt {baseline.head_lateral_tilt_deg:+.1f}deg",
+                            data={"samples": baseline.sample_count},
+                        )
+                    except CalibrationError as exc:
+                        baseline = BaselinePose(0.0, 0.0, 0.0, 0, now)
+                        self._events.append(
+                            EventKind.CALIBRATION_FAILED, STAGE_SCORING, str(exc)
+                        )
+                elif ev.kind == EV_COUNTDOWN:
+                    self._tts_worker.play_cue(f"count_{ev.value}")
+                    self._events.append(
+                        EventKind.COUNTDOWN, STAGE_ROUTINE, str(ev.value)
+                    )
+                elif ev.kind == EV_SET_STARTED:
+                    self._tts_worker.play_cue(f"start_{ev.value}")
+                    self._events.append(
+                        EventKind.SET_STARTED,
+                        STAGE_ROUTINE,
+                        f"set {fsm.set_index + 1} · {ev.value}",
+                        data={"side": ev.value, "set_index": fsm.set_index},
+                    )
+                    last_frame_ts = now
+                    cur = {
+                        "in_target_ms": 0,
+                        "drift_count": 0,
+                        "max_sev": {
+                            j.name: 0.0 for j in self._exercises[ev.value].target.joints
+                        },
+                        "was_in_target": False,
+                    }
+                    last_live_submit = 0.0
+                    last_spoken = self._llm_worker.latest() or ""
+                elif ev.kind == EV_SET_COMPLETE and cur is not None:
+                    done_side = fsm.config.order[ev.value]
+                    ex = self._exercises[done_side]
+                    analysis = score_hold(
+                        ex.name,
+                        {
+                            "in_target_ms": cur["in_target_ms"],
+                            "drift_count": cur["drift_count"],
+                            "completed_ts": now,
+                        },
+                        ex.target,
+                        cur["max_sev"],
+                    )
+                    set_analyses.append(analysis)
+                    self._events.append(
+                        EventKind.SET_COMPLETE,
+                        STAGE_SCORING,
+                        f"เซ็ตที่ {ev.value + 1} ได้ {analysis.score}/100",
+                        data={
+                            "set_index": ev.value,
+                            "score": analysis.score,
+                            "in_target_ms": analysis.in_target_ms,
+                            "drift_count": analysis.drift_count,
+                        },
+                    )
+                    cur = None
+                elif ev.kind == EV_SWITCH_SIDES:
+                    self._tts_worker.play_cue(f"switch_{ev.value}")
+                    self._events.append(
+                        EventKind.SWITCH_SIDES,
+                        STAGE_ROUTINE,
+                        CUE_PHRASES[f"switch_{ev.value}"],
+                        data={"next_side": ev.value},
+                    )
+                elif ev.kind == EV_ROUTINE_COMPLETE:
+                    self._tts_worker.play_cue("done")
+                    self._events.append(
+                        EventKind.ROUTINE_COMPLETE, STAGE_ROUTINE, CUE_PHRASES["done"]
+                    )
+                    agg = _aggregate(set_analyses, self._exercises["left"].name)
+                    self._submit_llm(agg, self._exercises["left"], "summary")
+                    summary_submit_ts = now
+                    spoke_summary = False
+                    pre_summary_text = self._llm_worker.latest() or ""
+                    summary_text = ""
+
+            live_score = 0
+            live_components: dict = {}
+            if fsm.phase is RoutinePhase.HOLD and cur is not None:
+                dt = now - last_frame_ts
+                if in_target:
+                    cur["in_target_ms"] += int(dt * 1000)
+                if cur["was_in_target"] and not in_target:
+                    cur["drift_count"] += 1
+                    self._events.append(
+                        EventKind.DRIFT,
+                        STAGE_SCORING,
+                        "หลุดจากช่วงเป้าหมาย",
+                        data={"set_index": fsm.set_index},
+                    )
+                cur["was_in_target"] = in_target
+                for v in violations:
+                    cur["max_sev"][v.name] = max(
+                        cur["max_sev"].get(v.name, 0.0), v.severity
+                    )
+
+                ex = self._exercises[side] if side else self._exercises["left"]
+                partial = score_hold(
+                    ex.name,
+                    {
+                        "in_target_ms": cur["in_target_ms"],
+                        "drift_count": cur["drift_count"],
+                        "completed_ts": now,
+                    },
+                    ex.target,
+                    cur["max_sev"],
+                )
+                live_score, live_components = partial.score, partial.components
+                if t0 is not None:
+                    self._metrics.append(
+                        now - t0,
+                        measured_deg,
+                        ex.target.joints[0].target_deg,
+                        ex.target.joints[0].tolerance_deg,
+                        in_target,
+                        fsm.set_index,
+                        live_score,
+                    )
+
+                if (
+                    view_ok
+                    and side is not None
+                    and now - last_live_submit >= cfg.live_submit_interval_s
+                ):
+                    snap = LiveSnapshot(
+                        exercise_name=ex.name,
+                        state=HoldState.HOLDING if in_target else HoldState.DRIFTED,
+                        progress_ratio=min(1.0, fsm.hold_elapsed_s / fsm.config.hold_s),
+                        current_violations=violations,
+                    )
+                    self._submit_llm(snap, ex, "live")
+                    last_live_submit = now
+
+                txt = self._llm_worker.latest()
+                if txt and txt != last_spoken and not txt.startswith("[LLM error"):
+                    self._tts_worker.submit_feedback(txt)  # TTS_SPEAK fires in _on_play
+                    last_spoken = txt
+
+                if not view_ok:
+                    if view_bad_since is None:
+                        view_bad_since = now
+                        self._events.append(
+                            EventKind.VIEW_INVALID, STAGE_POSE, f"view={view.value}"
+                        )
+                    elif now - view_bad_since > 3.0 and now - view_nudge_ts > 5.0:
+                        self._tts_worker.play_cue("face_camera")
+                        view_nudge_ts = now
+                else:
+                    if view_bad_since is not None:
+                        self._events.append(EventKind.VIEW_OK, STAGE_POSE, "framing ok")
+                    view_bad_since = None
+
+            if (
+                fsm.phase is RoutinePhase.SUMMARY
+                and not spoke_summary
+                and now - summary_submit_ts > 1.0
+            ):
+                t = self._llm_worker.latest()
+                if t and t != pre_summary_text and not t.startswith("[LLM error"):
+                    summary_text = t
+                    self._tts_worker.submit_feedback(t)  # TTS_SPEAK fires in _on_play
+                    spoke_summary = True
+
+            last_frame_ts = now
+
+            self._publish(
+                fsm=fsm,
+                t0=t0,
+                now=now,
+                frame=frame,
+                frame_seq=frame_seq,
+                fps=len(frame_times),
+                cam_jpeg=cam_jpeg,
+                overlay_jpeg=overlay_jpeg,
+                kps=kps,
+                scores=scores,
+                view=view,
+                view_ok=view_ok,
+                pose_ready=pose_ready,
+                infer_ms=infer_ms,
+                lift_ms=lift_ms,
+                rig=last_rig,
+                in_target=in_target,
+                violations=violations,
+                measured_deg=measured_deg,
+                baseline=baseline,
+                cur=cur,
+                live_score=live_score,
+                live_components=live_components,
+                set_analyses=set_analyses,
+                summary_text=summary_text,
+            )
+
+            if fsm.phase is RoutinePhase.DONE:
+                self._finish(set_analyses, summary_text)
+                return
+
+            elapsed = time.monotonic() - now
+            if elapsed < _FRAME_PERIOD_S:
+                time.sleep(_FRAME_PERIOD_S - elapsed)
+
+    @property
+    def _buf3d(self):
+        if getattr(self, "_buf3d_obj", None) is None:
+            if (
+                self._buffer_cls is not None
+                and self._lifter is not None
+                and self._coco_to_h36m is not None
+            ):
+                self._buf3d_obj = self._buffer_cls(self._lifter)
+            else:
+                self._buf3d_obj = None
+        return self._buf3d_obj
+
+    def _pose_ready(self, scores, view) -> bool:
+        return (
+            all(float(scores[i]) >= _KP_FLOOR for i in _REQUIRED_KPS)
+            and view in self._exercises["left"].target.valid_views
+        )
+
+    def _submit_llm(self, payload, exercise, kind: str) -> None:
+        prompt = (
+            build_hold_summary_prompt(payload, exercise)
+            if kind == "summary"
+            else build_live_prompt(payload, exercise)
+        )
+        with self._lock:
+            self._llm_stage = replace(
+                self._llm_stage,
+                submits=self._llm_stage.submits + 1,
+                busy=True,
+                last_kind=kind,
+                last_prompt=prompt,
+            )
+        self._events.append(
+            EventKind.LLM_SUBMIT, STAGE_LLM, kind, data={"prompt": prompt}
+        )
+        self._llm_worker.submit(payload, exercise=exercise)
+
+    def _finish(self, set_analyses, summary_text: str) -> None:
+        scores = [a.score for a in set_analyses]
+        overall = round(sum(scores) / len(scores)) if scores else 0
+        self._session.write_manifest(
+            {
+                "session_id": self._session.session_id,
+                "exercise_key": self.config.exercise_key,
+                "source": self.config.source,
+                "tts": self.config.tts,
+                "sets": len(scores),
+                "set_scores": scores,
+                "overall": overall,
+                "summary_th": summary_text,
+            }
+        )
+        self._metrics.to_csv(self._session.metrics_path)
+        self._archive.write_index()
+        self._status = "finished"
+        self._publish_idle()
+
+    def _publish_idle(self) -> None:
+        """Publish a snapshot outside the frame loop (loading / error / finish)."""
+        with self._lock:
+            self._snap_seq += 1
+            self._snapshot = replace(
+                self._snapshot,
+                status=self._status,
+                loading=tuple(self._load_steps),
+                error=self._error,
+                llm=self._llm_stage,
+                voice=self._voice_stage,
+                last_event_seq=self._events.last_seq(),
+                seq=self._snap_seq,
+            )
+
+    def _publish(self, **kw) -> None:
+        fsm = kw["fsm"]
+        frame = kw["frame"]
+        side = fsm.current_side
+        ex = self._exercises[side] if side else self._exercises["left"]
+        joint = ex.target.joints[0]
+        cur = kw["cur"] or {}
+        baseline = kw["baseline"]
+        t0 = kw["t0"]
+        with self._lock:
+            self._snap_seq += 1
+            self._snapshot = EngineSnapshot(
+                status=self._status,
+                loading=tuple(self._load_steps),
+                error=self._error,
+                elapsed_s=(kw["now"] - t0) if t0 is not None else 0.0,
+                camera=CameraStage(
+                    source=self.config.source,
+                    url=self.config.url,
+                    connected=True,
+                    frame_w=frame.shape[1],
+                    frame_h=frame.shape[0],
+                    # NB: counts NEW camera frames in the last 1 s (frame_ts
+                    # changed), not loop iterations — the loop spins faster
+                    # than the camera and re-reads the same frame.
+                    fps=float(kw["fps"]),
+                    frame_seq=kw["frame_seq"],
+                    jpeg=kw["cam_jpeg"],
+                ),
+                pose=PoseStage(
+                    ok=kw["pose_ready"],
+                    keypoints=kw["kps"],
+                    scores=kw["scores"],
+                    mean_score=float(np.mean(kw["scores"])),
+                    view=kw["view"].value,
+                    view_ok=kw["view_ok"],
+                    infer_ms=kw["infer_ms"],
+                    overlay_jpeg=kw["overlay_jpeg"],
+                    rig_3d=kw["rig"],
+                    rig_conf=h36m_joint_confidences(kw["scores"]),
+                    lift_ms=kw["lift_ms"],
+                ),
+                scoring=ScoringStage(
+                    exercise_name=ex.name,
+                    exercise_th=ex.display_th,
+                    side=side,
+                    measured_deg=kw["measured_deg"],
+                    target_deg=joint.target_deg,
+                    tolerance_deg=joint.tolerance_deg,
+                    baseline_tilt_deg=(
+                        baseline.head_lateral_tilt_deg if baseline else None
+                    ),
+                    in_target=kw["in_target"],
+                    violations=tuple(kw["violations"]),
+                    set_index=fsm.set_index,
+                    in_target_ms=int(cur.get("in_target_ms", 0)),
+                    drift_count=int(cur.get("drift_count", 0)),
+                    live_score=kw["live_score"],
+                    live_components=dict(kw["live_components"]),
+                    set_scores=tuple(a.score for a in kw["set_analyses"]),
+                ),
+                llm=self._llm_stage,
+                voice=self._voice_stage,
+                routine=RoutineStage(
+                    phase=fsm.phase.value,
+                    set_index=fsm.set_index,
+                    sets_total=fsm.config.sets,
+                    side=side,
+                    next_side=fsm.next_side,
+                    position_progress=fsm.position_progress,
+                    countdown_value=fsm.countdown_value,
+                    hold_elapsed_s=fsm.hold_elapsed_s,
+                    hold_remaining_s=fsm.hold_remaining_s,
+                    t0=t0,
+                    summary_text=kw["summary_text"],
+                ),
+                last_event_seq=self._events.last_seq(),
+                seq=self._snap_seq,
+            )
+
+
+def _aggregate(set_analyses: list[HoldAnalysis], exercise_name: str) -> HoldAnalysis:
+    """Mean component scores across sets, worst violation per joint. Moved here
+    from src/app.py unchanged."""
+    n = max(1, len(set_analyses))
+    comp = {
+        k: round(sum(a.components.get(k, 0) for a in set_analyses) / n)
+        for k in ("duration", "precision", "stability")
+    }
+    worst: dict[str, RuleViolation] = {}
+    for a in set_analyses:
+        for v in a.violations:
+            if v.name not in worst or v.severity > worst[v.name].severity:
+                worst[v.name] = v
+    return HoldAnalysis(
+        exercise_name=exercise_name,
+        score=sum(comp.values()),
+        components=comp,
+        violations=list(worst.values()),
+        in_target_ms=sum(a.in_target_ms for a in set_analyses),
+        drift_count=sum(a.drift_count for a in set_analyses),
+    )

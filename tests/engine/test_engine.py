@@ -1,0 +1,352 @@
+import threading
+import time
+
+import numpy as np
+
+from engine.engine import EngineConfig, EngineDeps, PipelineEngine
+from engine.events import EventKind
+from engine.session import SessionPaths
+from routine import RoutineConfig
+
+
+class _FakeCapture:
+    """Emits a synthetic frame on every read. Every OTHER read repeats the
+    previous timestamp (the loop runs faster than a real camera), so the
+    engine's frame-dedup branch — "same ts, reuse last kps, skip inference" —
+    is exercised rather than silently bypassed."""
+
+    def __init__(self):
+        self.started = False
+        self.reads = 0
+        self._ts = 0.0
+
+    def start(self):
+        self.started = True
+
+    def read_latest_with_ts(self, timeout=1.0):
+        self.reads += 1
+        if self.reads % 2 == 1:
+            self._ts = time.monotonic()  # fresh camera frame
+        frame = np.full((240, 320, 3), 40, dtype=np.uint8)
+        return frame, self._ts  # duplicate ts on even reads
+
+    def stop(self):
+        self.started = False
+
+
+class _FakePose2D:
+    """Returns a front-facing, well-scored pose tilted to the LEFT target.
+
+    Nose at x=110 against shoulders at x=120/200 gives
+    head_lateral_tilt_2d ≈ -35.5°, inside NeckStretchLeft's -35 ± 10 window
+    (x=130 would be -23.2°, outside it, and the in-target / drift paths would
+    never run). The same static pose is also fed to the calibration window; in
+    the fast test config POSITIONING lasts 0.1 s, so only a handful of samples
+    (< 30) arrive and `calibrate_from_samples` raises `CalibrationError` — the
+    engine then falls back to a zero baseline (absolute-angle mode). That is
+    deliberate: with a real calibration this static pose would be subtracted as
+    the user's neutral and the measured delta would be 0°.
+    """
+
+    def __init__(self):
+        self.calls = 0
+
+    def infer(self, frame):
+        self.calls += 1
+        kps = np.zeros((17, 2), dtype=np.float32)
+        scores = np.full((17,), 0.9, dtype=np.float32)
+        kps[0] = (110, 60)  # nose, offset left of mid-shoulder -> ~-35.5 deg
+        kps[3] = (90, 70)  # l_ear
+        kps[4] = (170, 70)  # r_ear
+        kps[5] = (120, 130)  # l_shoulder
+        kps[6] = (200, 130)  # r_shoulder
+        kps[11] = (130, 220)  # l_hip
+        kps[12] = (190, 220)  # r_hip
+        return kps, scores
+
+
+class _FakeLLM:
+    def generate(self, payload, **kwargs):
+        return "ทำได้ดีมาก ค้างไว้แบบนี้"
+
+    def warmup(self):
+        return None
+
+
+class _RaisingLLM(_FakeLLM):
+    def generate(self, payload, **kwargs):
+        raise RuntimeError("boom")
+
+
+class _FakeTTS:
+    def synthesize(self, text):
+        return b"RIFFfake", ".wav"
+
+
+def _deps(**overrides):
+    kw = dict(
+        make_capture=lambda cfg: _FakeCapture(),
+        make_pose2d=lambda: _FakePose2D(),
+        make_pose3d=lambda: (None, None, None),
+        make_llm=lambda: _FakeLLM(),
+        make_tts=lambda cfg: _FakeTTS(),
+        audio_player=lambda audio, suffix: None,
+        encoder=lambda src, dst, bitrate="96k": False,  # keep wav, skip ffmpeg
+    )
+    kw.update(overrides)
+    return EngineDeps(**kw)
+
+
+def _wait_ready(engine, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and engine.snapshot().status != "ready":
+        time.sleep(0.02)
+    assert engine.snapshot().status == "ready", engine.snapshot().error
+
+
+def _fast_config(tmp_path):
+    return EngineConfig(
+        runs_dir=tmp_path,
+        enable_3d=False,
+        live_submit_interval_s=0.05,
+        routine=RoutineConfig(
+            hold_s=0.3,
+            order=("left", "right"),
+            position_hold_s=0.1,
+            countdown_s=1,
+            transition_s=0.1,
+            summary_s=0.1,
+        ),
+    )
+
+
+def _run_to_completion(engine, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if engine.snapshot().status in ("finished", "error"):
+            return engine.snapshot()
+        time.sleep(0.02)
+    raise AssertionError(f"engine never finished; status={engine.snapshot().status}")
+
+
+def test_config_rejects_ip_source_without_url():
+    try:
+        EngineConfig(source="ip", url=None).validate()
+    except ValueError as exc:
+        assert "url" in str(exc).lower()
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_engine_reaches_ready_and_reports_load_steps(tmp_path):
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().status != "ready":
+            time.sleep(0.02)
+        snap = engine.snapshot()
+        assert snap.status == "ready"
+        assert [s.name for s in snap.loading] == [
+            "camera",
+            "pose2d",
+            "pose3d",
+            "llm",
+            "tts",
+        ]
+        assert all(s.status in ("ok", "skipped") for s in snap.loading)
+    finally:
+        engine.stop()
+
+
+def test_full_routine_emits_the_expected_event_sequence(tmp_path):
+    captures, poses = [], []
+    deps = _deps(
+        make_capture=lambda cfg: captures.append(_FakeCapture()) or captures[-1],
+        make_pose2d=lambda: poses.append(_FakePose2D()) or poses[-1],
+    )
+    engine = PipelineEngine(_fast_config(tmp_path), deps=deps)
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        snap = _run_to_completion(engine)
+        kinds = [e.kind for e in engine.events_since(0)]
+        assert EventKind.POSITION_OK.value in kinds
+        assert kinds.count(EventKind.SET_STARTED.value) == 2
+        assert kinds.count(EventKind.SET_COMPLETE.value) == 2
+        assert EventKind.SWITCH_SIDES.value in kinds
+        assert EventKind.ROUTINE_COMPLETE.value in kinds
+        assert len(snap.scoring.set_scores) == 2
+        # The fake pose sits inside the LEFT target, so set 0 must have
+        # accumulated in-target time (fix 7: -35.5 deg vs -35 +/- 10).
+        metrics = engine.metrics()
+        assert any(r.in_target and r.set_index == 0 for r in metrics.rows()), (
+            "no in-target frame was ever recorded for set 0"
+        )
+        set0 = [
+            e
+            for e in engine.events_since(0)
+            if e.kind == EventKind.SET_COMPLETE.value and e.data["set_index"] == 0
+        ]
+        assert set0 and set0[0].data["in_target_ms"] > 0
+        # Frame dedup: every other capture read repeats its timestamp, so
+        # inference must run on strictly fewer frames than were read.
+        assert poses[0].calls < captures[0].reads
+        assert poses[0].calls > 0
+    finally:
+        engine.stop()
+
+
+def test_snapshot_carries_jpeg_frames_and_pose_state(tmp_path):
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().camera.jpeg is None:
+            time.sleep(0.02)
+        snap = engine.snapshot()
+        assert snap.camera.jpeg[:2] == b"\xff\xd8"
+        assert snap.pose.overlay_jpeg[:2] == b"\xff\xd8"
+        assert snap.pose.ok is True
+        assert snap.pose.view in ("front", "three_quarter")
+    finally:
+        engine.stop()
+
+
+def test_session_artifacts_are_written(tmp_path):
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        _run_to_completion(engine)
+    finally:
+        engine.stop()
+    session = engine.session()
+    assert session.events_path.stat().st_size > 0
+    assert session.metrics_path.exists()
+    assert session.read_manifest()["exercise_key"] == "neck_stretch"
+    assert (session.audio_dir / "index.json").exists()
+    assert len(SessionPaths.list_sessions(tmp_path)) == 1
+
+
+def test_voice_clips_are_archived_for_cues_and_coaching(tmp_path):
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        _run_to_completion(engine)
+        kinds = {c.kind for c in engine.snapshot().voice.clips}
+    finally:
+        engine.stop()
+    assert "cue" in kinds
+
+
+def test_stop_is_idempotent_and_releases_the_capture(tmp_path):
+    deps = _deps()
+    captures = []
+    deps = EngineDeps(
+        make_capture=lambda cfg: captures.append(_FakeCapture()) or captures[-1],
+        make_pose2d=deps.make_pose2d,
+        make_pose3d=deps.make_pose3d,
+        make_llm=deps.make_llm,
+        make_tts=deps.make_tts,
+        audio_player=deps.audio_player,
+        encoder=deps.encoder,
+    )
+    engine = PipelineEngine(_fast_config(tmp_path), deps=deps)
+    engine.start()
+    _wait_ready(engine)
+    engine.stop()
+    engine.stop()
+    assert captures[0].started is False
+    # A stopped engine must never spawn a second pipeline.
+    engine.start()
+    assert engine.snapshot().status != "loading"
+    assert engine._thread is None or not engine._thread.is_alive()
+
+
+def test_stop_during_load_does_not_leak_workers(tmp_path):
+    """stop() while a dep loader is still blocking must (a) wait for _load to
+    unwind and (b) leave no LLM/TTS worker threads behind — _load() checks
+    _running between steps and bails out."""
+    release = threading.Event()
+    entered = threading.Event()
+
+    def _slow_pose2d():
+        entered.set()
+        release.wait(timeout=5.0)
+        return _FakePose2D()
+
+    llm_made = []
+    deps = _deps(
+        make_pose2d=_slow_pose2d,
+        make_llm=lambda: llm_made.append(_FakeLLM()) or llm_made[-1],
+    )
+    engine = PipelineEngine(_fast_config(tmp_path), deps=deps)
+    engine.start()
+    assert entered.wait(timeout=5.0)
+    assert engine.snapshot().status == "loading"
+
+    stopper = threading.Thread(target=engine.stop)
+    stopper.start()
+    time.sleep(0.1)
+    assert stopper.is_alive()  # stop() blocks while the loader is stuck
+    release.set()
+    stopper.join(timeout=5.0)
+    assert not stopper.is_alive()
+
+    assert llm_made == []  # load aborted before the LLM step
+    assert engine._llm_worker is None
+    assert engine._tts_worker is None
+    assert engine.snapshot().status == "stopped"
+    assert not (engine._thread and engine._thread.is_alive())
+
+
+def test_llm_exception_clears_busy_and_emits_a_result(tmp_path):
+    cfg = _fast_config(tmp_path)
+    engine = PipelineEngine(cfg, deps=_deps(make_llm=lambda: _RaisingLLM()))
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().llm.results == 0:
+            time.sleep(0.02)
+        snap = engine.snapshot()
+        assert snap.llm.results >= 1
+        assert snap.llm.busy is False
+        assert snap.llm.last_text.startswith("[LLM error")
+        results = [
+            e for e in engine.events_since(0) if e.kind == EventKind.LLM_RESULT.value
+        ]
+        assert results and results[0].message.startswith("[LLM error")
+    finally:
+        engine.stop()
+
+
+def test_tts_events_are_emitted_at_play_time_not_precache_time(tmp_path):
+    """Cues are synthesized before t0; the TTS_CUE event must carry the play
+    time (elapsed_s >= 0) and the cue key, not the precache time."""
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        # Nothing has been *spoken* yet — only archived.
+        kinds = [e.kind for e in engine.events_since(0)]
+        assert EventKind.AUDIO_SAVED.value in kinds
+        assert EventKind.TTS_CUE.value not in kinds
+        engine.begin_routine()
+        _run_to_completion(engine)
+    finally:
+        engine.stop()
+    cues = [e for e in engine.events_since(0) if e.kind == EventKind.TTS_CUE.value]
+    assert cues
+    assert all(c.elapsed_s >= 0 for c in cues)
+    # countdown_s=1 in the fast config, so only count_1 is ever spoken.
+    assert {c.data["key"] for c in cues} >= {"count_1", "start_left", "done"}
+    saved = [e for e in engine.events_since(0) if e.kind == EventKind.AUDIO_SAVED.value]
+    cue_paths = [e.data["path"] for e in saved if e.data["kind"] == "cue"]
+    assert any(p.endswith("_cue_count_3.wav") for p in cue_paths), cue_paths
