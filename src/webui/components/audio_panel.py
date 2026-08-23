@@ -55,8 +55,8 @@ def audio_panel(snapshot, audio_dir: Path | str) -> None:
 
 
 def audio_archive(clips, audio_dir: Path | str) -> None:
-    """The replay list. Home wraps this in its own 2 s fragment (slower than the
-    0.6 s feedback tick) so a dozen `st.audio` players are not rebuilt on every
+    """The replay list. Home wraps this in its own 6 s fragment (slower than the
+    2 s feedback tick) so a dozen `st.audio` players are not rebuilt on every
     coaching update. Reads `clips` fresh each call — never bind them as fragment
     arguments, Streamlit replays a fragment with the args of its *first* call."""
     if not clips:

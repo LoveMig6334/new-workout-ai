@@ -57,7 +57,7 @@ uv run python scripts/design_voice.py --promote bright_female_coach_take2   # fr
 uv run python scripts/profile_pipeline.py     # headless per-stage timing harness (CPU%, ms/stage); flags: --onnx-threads, --pose-stride, --output
 uv run python scripts/demo_check.py           # end-to-end smoke check of the dashboard entry point (Task 16)
 
-uv run pytest                                 # run full test suite (346)
+uv run pytest                                 # run full test suite (350)
 uv run pytest tests/office_syndrome           # single section (pipeline / office_syndrome / engine / webui)
 uv run pytest tests/pipeline/test_angles.py   # single file
 uv run pytest -k "not smoke"                  # skip everything that loads heavy weights
@@ -74,8 +74,8 @@ camera, models, `RoutineFSM`, scoring accumulation, the LLM worker and the TTS
 worker — running on its own daemon thread; it never touches Streamlit. `src/webui/`
 is a read-only consumer: `main.py` launches `streamlit run src/webui/app.py`,
 which builds (or reuses, via `st.cache_resource`) a `PipelineEngine` and polls it
-from `st.fragment`-decorated panels on independent timers (camera/pose ~0.12s,
-scoring ~0.25–0.6s, the Log page's event stream ~1s, etc.) — see `src/webui/pages/`
+from `st.fragment`-decorated panels on independent timers (camera/pose 0.3s,
+scoring 0.5s, feedback 0.75s, the Log page's event stream 1s, etc. — a measured rerun budget, see the dashboard spec) — see `src/webui/pages/`
 and `src/webui/components/`. The engine publishes three things the UI reads under
 a lock: an immutable `EngineSnapshot` (`engine/state.py` — one sub-dataclass per
 stage: `CameraStage`, `PoseStage`, `ScoringStage`, `LLMStage`, `VoiceStage`,
@@ -196,10 +196,10 @@ Four background threads, all daemonized:
 
 ## Testing notes
 
-- Tests are split into four sections (see `tests/README.md` for the full inventory), **346 total** (111 `tests/pipeline`, 98 `tests/office_syndrome`, 75 `tests/engine`, 62 `tests/webui`): `tests/pipeline/` (shared pose pipeline), `tests/office_syndrome/` (current launcher mode — neck-stretch exercises, hold scoring, `RoutineFSM` (`test_routine`), TTS (`test_tts`)), `tests/engine/` (`PipelineEngine` and everything it publishes — `EngineSnapshot`, `EventLog`, `MetricSeries`, the audio archive, the overlay/encode helpers, `FakeEngine`), `tests/webui/` (the Streamlit dashboard — entry point, nav, page shell, formatting, log-page filtering, the preflight check, and every panel component — all driven against `FakeEngine`, never real weights). Run a single section with `uv run pytest tests/<section>`.
+- Tests are split into four sections (see `tests/README.md` for the full inventory), **350 total** (111 `tests/pipeline`, 98 `tests/office_syndrome`, 75 `tests/engine`, 66 `tests/webui`): `tests/pipeline/` (shared pose pipeline), `tests/office_syndrome/` (current launcher mode — neck-stretch exercises, hold scoring, `RoutineFSM` (`test_routine`), TTS (`test_tts`)), `tests/engine/` (`PipelineEngine` and everything it publishes — `EngineSnapshot`, `EventLog`, `MetricSeries`, the audio archive, the overlay/encode helpers, `FakeEngine`), `tests/webui/` (the Streamlit dashboard — entry point, nav, page shell, formatting, log-page filtering, the preflight check, the fragment-container freeze guard (`test_fragment_containers`), and every panel component — all driven against `FakeEngine`, never real weights). Run a single section with `uv run pytest tests/<section>`.
 - `tests/conftest.py` adds `src/` to `sys.path` (pytest config also does this — both are intentional, removing one breaks `python -m pytest` invocations). Note: Pyright/Pylance does NOT honor pytest's `pythonpath`, so it flags `Import "calibration"/"analysis.camera_view"/... could not be resolved` for the `src/` modules — a known false positive; pytest resolves them fine.
 - The `*_smoke.py` tests actually load the heavy models (RTMPose, MotionBERT, Qwen) and will be slow/fail without `scripts/download_models.py` having run. They use `pytest.mark.skipif` against `tests/fixtures/...` and `models/...` paths anchored from `__file__`, so they skip gracefully when assets are missing.
-- Pure-logic tests are fast and have no model dependency — prefer these when iterating on `analysis/` or `exercises/`. The pure-logic set: `test_angles` (incl. the 2D measurement cookbook), `test_angles_3d`, `test_camera_view`, `test_phases`, `test_hold_fsm`, `test_rules_hold`, `test_attention`, `test_types`, `test_exercises_base`, `test_exercises_registry`, `test_neck_stretch`, `test_calibration`, `test_prompt_th`, `test_worker`, `test_routine`, `test_tts`, plus everything under `tests/engine/` (`test_state`, `test_events`, `test_session`, `test_audio_archive`, `test_encode`, `test_overlay`, `test_timeline`, `test_fake`, `test_engine`) and `tests/webui/` (`test_entrypoint`, `test_nav`, `test_app_shell`, `test_format`, `test_logdata`, `test_video_panel`, `test_scoring_panel`, `test_rig3d`, `test_timeline_panel`, `test_audio_panel`, `test_preflight`) — both directories are pure-logic, exercised against `FakeEngine`, no weights.
+- Pure-logic tests are fast and have no model dependency — prefer these when iterating on `analysis/` or `exercises/`. The pure-logic set: `test_angles` (incl. the 2D measurement cookbook), `test_angles_3d`, `test_camera_view`, `test_phases`, `test_hold_fsm`, `test_rules_hold`, `test_attention`, `test_types`, `test_exercises_base`, `test_exercises_registry`, `test_neck_stretch`, `test_calibration`, `test_prompt_th`, `test_worker`, `test_routine`, `test_tts`, plus everything under `tests/engine/` (`test_state`, `test_events`, `test_session`, `test_audio_archive`, `test_encode`, `test_overlay`, `test_timeline`, `test_fake`, `test_engine`) and `tests/webui/` (`test_entrypoint`, `test_nav`, `test_app_shell`, `test_format`, `test_logdata`, `test_video_panel`, `test_scoring_panel`, `test_rig3d`, `test_timeline_panel`, `test_audio_panel`, `test_preflight`, `test_fragment_containers`) — both directories are pure-logic, exercised against `FakeEngine`, no weights.
 - `test_llm_smoke.py` loads ~4 GB of weights; only run when actually touching `feedback/`. It covers `HoldAnalysis` generation.
 - `test_exercise_pipeline_smoke.py` runs the full 2D → 3D → measure → score_frame glue for `NeckStretchLeft` against a fixture image — gated on RTMPose weights + the fixture being present.
 

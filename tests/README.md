@@ -54,7 +54,7 @@ deps, so no weights are needed anywhere in this section.
 | `test_fake.py` | `engine/fake.py` (`FakeEngine`: same `PipelineEngine` surface, no weights, for UI rehearsal/tests) |
 | `test_engine.py` | `engine/engine.py` (`PipelineEngine` end-to-end against fake deps: load steps, routine loop, events, snapshots) |
 
-## `tests/webui/` — Streamlit dashboard (62 tests)
+## `tests/webui/` — Streamlit dashboard (66 tests)
 
 The consumer side: `main.py` launches `src/webui/app.py`, which polls a
 `PipelineEngine` (or `FakeEngine`, via `WORKOUT_UI_ENGINE=fake`) through
@@ -74,6 +74,7 @@ weights or a real camera.
 | `test_timeline_panel.py` | `webui/components/timeline.py` (routine timeline figure + live event markers) |
 | `test_audio_panel.py` | `webui/components/audio_panel.py` (voice clip label formatting) |
 | `test_preflight.py` | `scripts/demo_check.py` (`preflight` rows, `format_rows` pass/fail rendering) |
+| `test_fragment_containers.py` | every `run_every` fragment is the only child of a main-owned container (regression guard for the dashboard freeze) |
 
 ## Shared fixtures
 
