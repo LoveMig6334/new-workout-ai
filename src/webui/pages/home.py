@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import time
+
 import streamlit as st
 
 from webui.components.audio_panel import audio_archive, audio_panel
 from webui.components.llm_panel import llm_panel
 from webui.components.rig3d import rig_panel
 from webui.components.scoring import scoring_panel
+from webui.components.timeline import timeline_panel
 from webui.components.video import camera_panel, pose_panel
 
 
@@ -47,6 +50,10 @@ def render(engine) -> None:
         # `engine.clips()` itself rather than taking them as an argument.
         audio_archive(engine.clips(), engine.session().audio_dir)
 
+    @st.fragment(run_every=0.4)
+    def _timeline() -> None:
+        timeline_panel(engine, engine.snapshot(), time.monotonic())
+
     _camera()
     # Pose panel with the 3-D rig *beside* it, in one row (spec §components).
     pose_col, rig_col = st.columns([2, 1])
@@ -57,3 +64,4 @@ def render(engine) -> None:
     _scoring()
     _feedback()
     _archive()
+    _timeline()
