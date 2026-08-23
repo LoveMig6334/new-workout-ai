@@ -1,0 +1,109 @@
+from pathlib import Path
+
+from engine.engine import EngineConfig
+from engine.events import EventKind
+from engine.fake import FakeEngine
+from routine import RoutineConfig
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, dt):
+        self.t += dt
+
+
+def _engine(tmp_path):
+    clock = _Clock()
+    cfg = EngineConfig(
+        runs_dir=tmp_path,
+        routine=RoutineConfig(hold_s=10.0, order=("left", "right"), countdown_s=3),
+    )
+    return FakeEngine(config=cfg, clock=clock), clock
+
+
+def test_starts_idle_then_ready(tmp_path):
+    engine, _ = _engine(tmp_path)
+    assert engine.snapshot().status == "idle"
+    engine.start()
+    assert engine.snapshot().status == "ready"
+    assert all(s.status == "ok" for s in engine.snapshot().loading)
+
+
+def test_session_dir_is_created_lazily_under_runs_dir(tmp_path):
+    engine, _ = _engine(tmp_path)
+    assert list(tmp_path.iterdir()) == []  # constructing touches no disk
+    engine.start()
+    assert engine.session().root.parent == tmp_path
+    assert engine.session().audio_dir.is_dir()
+
+
+def test_default_runs_dir_is_a_tempdir_not_the_repo():
+    engine = FakeEngine(clock=_Clock())
+    engine.start()
+    root = engine.session().root
+    assert "fake-session-" in str(root)
+    assert not str(root.resolve()).startswith(str(Path("runs").resolve()))
+
+
+def test_produces_jpeg_frames(tmp_path):
+    engine, _ = _engine(tmp_path)
+    engine.start()
+    snap = engine.snapshot()
+    assert snap.camera.jpeg[:2] == b"\xff\xd8"
+    assert snap.pose.overlay_jpeg[:2] == b"\xff\xd8"
+
+
+def test_walks_the_routine_phases_on_the_injected_clock(tmp_path):
+    engine, clock = _engine(tmp_path)
+    engine.start()
+    engine.begin_routine()
+    assert engine.snapshot().routine.phase == "countdown"
+    clock.advance(4.0)
+    assert engine.snapshot().routine.phase == "hold"
+    clock.advance(10.0)
+    assert engine.snapshot().routine.phase == "transition"
+
+
+def test_emits_the_same_event_kinds_as_a_real_run(tmp_path):
+    engine, clock = _engine(tmp_path)
+    engine.start()
+    engine.begin_routine()
+    clock.advance(60.0)
+    engine.snapshot()
+    kinds = {e.kind for e in engine.events_since(0)}
+    assert EventKind.SET_STARTED.value in kinds
+    assert EventKind.SET_COMPLETE.value in kinds
+    assert EventKind.ROUTINE_COMPLETE.value in kinds
+
+
+def test_reaches_finished_and_reports_set_scores(tmp_path):
+    engine, clock = _engine(tmp_path)
+    engine.start()
+    engine.begin_routine()
+    clock.advance(120.0)
+    snap = engine.snapshot()
+    assert snap.status == "finished"
+    assert len(snap.scoring.set_scores) == 2
+    assert all(0 <= s <= 100 for s in snap.scoring.set_scores)
+
+
+def test_metrics_accumulate_during_holds(tmp_path):
+    engine, clock = _engine(tmp_path)
+    engine.start()
+    engine.begin_routine()
+    for _ in range(20):
+        clock.advance(0.5)
+        engine.snapshot()
+    assert len(engine.metrics()) > 0
+
+
+def test_timeline_matches_the_configured_routine(tmp_path):
+    engine, _ = _engine(tmp_path)
+    assert [e.kind for e in engine.timeline()] == [
+        "countdown", "hold", "transition", "countdown", "hold", "summary"
+    ]
