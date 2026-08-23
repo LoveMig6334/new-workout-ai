@@ -186,10 +186,12 @@ def render_control_bar():
     return engine
 
 
-@st.fragment(run_every=0.5)
+@st.fragment(run_every=1.0)
 def render_status() -> None:
     """Status pill, elapsed clock, fps, loading progress and error — polled
-    every 0.5 s so the ~40 s model load is visible without user interaction.
+    every 1 s so the ~40 s model load is visible without user interaction (the
+    elapsed clock only has second resolution, so a faster tick buys nothing and
+    costs engine throughput — see the rerun budget in `webui/pages/home.py`).
     Everything is drawn inside this fragment (fragments must not write to
     containers outside themselves)."""
     engine = current_engine()

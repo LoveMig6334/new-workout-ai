@@ -59,7 +59,11 @@ def _render_live(engine) -> None:
         set_scores = engine.snapshot().scoring.set_scores
         _render_body(rows, frame, engine.clips(), {}, session, set_scores)
 
-    _body()
+    # Own the fragment's container from the main script so its deltas can never
+    # be dropped out from under the sibling that follows it — see the
+    # `webui/pages/home.py` docstring for the failure this prevents.
+    with st.container():
+        _body()
     # Downloads sit outside the 1 s fragment: a download_button re-reads its
     # file on every render, and the files grow for the whole routine.
     _render_downloads(session)

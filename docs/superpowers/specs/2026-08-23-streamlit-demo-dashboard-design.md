@@ -115,19 +115,50 @@ Each UI component polls at the rate it deserves, via independent
 
 | Fragment            | Rate    | Payload                              |
 |---------------------|---------|--------------------------------------|
-| control-bar status  | 0.5 s   | status pill, elapsed, fps, load steps |
-| camera + pose video | 0.12 s  | 2 × ~50 KB JPEG @ 960 px             |
-| angles / scoring    | 0.25 s  | numbers                              |
-| timeline            | 0.4 s   | numbers + markers                    |
-| LLM + voice         | 0.6 s   | text + clip list                     |
-| 3D rig (plotly)     | 1.0 s   | (17, 3) array                        |
+| control-bar status  | 1.0 s   | status pill, elapsed, fps, load steps |
+| camera video        | 0.3 s   | ~25 KB JPEG @ 960 px                 |
+| pose video          | 0.5 s   | ~25 KB JPEG @ 960 px                 |
+| angles / scoring    | 0.75 s  | numbers + plotly gauge               |
+| timeline            | 1.5 s   | numbers + markers                    |
+| LLM + voice         | 2.0 s   | text + clip list                     |
+| voice archive       | 6.0 s   | up to 12 audio players               |
+| 3D rig (plotly)     | 3.0 s   | (17, 3) array                        |
 | Log page table      | 1.0 s   | new events since last seq (accumulated in session state) |
+
+**These rates are a measured budget, not a preference.** Every fragment tick is
+a full browser→server rerun request, and each rerun costs Streamlit real Python
+work (script-runner setup, deepcopy of the cursor/dg stack, protobuf build +
+serialize + hash per element, websocket framing). That work competes with the
+`PipelineEngine` daemon thread for the interpreter, and the pipeline loses
+badly. Measured on an M5 Max with the real engine, one dashboard tab open:
+
+| total fragment reruns/s | engine camera fps | 2D infer | 3D lift |
+|---|---|---|---|
+| 28.3 (the rates this spec originally called for) | **1.0** | 134–272 ms | **4.7–5.3 s** |
+| 14.2 | 3–8 | 18–271 ms | 5–650 ms |
+| 7.1  | 10–17 | ~20 ms | ~6 ms |
+| 0 (tab navigated away) | 15–16 | 19–31 ms | 6–8 ms |
+
+The rates in the table sum to ~9.3 reruns/s and hold the engine at 9–16 fps with
+the dashboard open. Raising any of them eats directly into pipeline throughput —
+re-measure before changing one. (`sys.setswitchinterval()` was tested and makes
+no difference: the cost is raw Python work volume, not GIL switch fairness.)
 
 Everything the audience expects to move must live inside a fragment — in
 particular the control-bar status/elapsed/fps and the model-loading progress
 list, which would otherwise freeze for the whole ~40 s load. Plotly charts use
 **constant** element keys (`rig3d`, `gauge`, `timeline`); a changing key remounts
 the component and loses the user's 3-D drag rotation.
+
+**Every `run_every` fragment must be called as the only child of a container the
+main script owns** (a plain `st.container()` or a column) — never as a bare
+sibling of other elements. Streamlit drops a fragment's still-unsent deltas from
+the browser queue right before that fragment reruns; if the fragment's container
+block has later siblings, the drop punches a hole in the delta stream, the
+frontend throws `Bad delta path index …` inside a React commit and unmounts the
+whole app (blank page + websocket teardown traceback on the server). See the
+docstring in `src/webui/pages/home.py` and
+`tests/webui/test_fragment_containers.py`.
 
 If perceived video latency is unacceptable at the rehearsal, the documented
 upgrade is a stdlib MJPEG server on a side port embedded as an `<img>`; it is
