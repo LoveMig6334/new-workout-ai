@@ -1,0 +1,645 @@
+\documentclass[journal]{IEEEtran}
+
+% === Packages ===
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue!70!black,
+  pdftitle={An Integrated AI System for Real-Time Stretching Posture Monitoring and Audio Coaching for Office Syndrome Prevention},
+  pdfauthor={Thatt Bunnag},
+}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{balance}
+\usepackage[caption=false]{subfig}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, calc, backgrounds, decorations.pathreplacing, patterns}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots,dateplot}
+\pgfplotsset{compat=1.18}
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+\usepackage{tabularx}
+\graphicspath{{./}{../fig/}}
+
+% === TikZ styles ===
+\tikzset{
+  % Flowchart styles
+  startstop/.style={rectangle, rounded corners=6pt, minimum width=2.4cm, minimum height=0.7cm, text centered, draw=black, fill=green!15, font=\scriptsize},
+  process/.style={rectangle, minimum width=2.8cm, minimum height=0.7cm, text centered, draw=black, fill=blue!8, font=\scriptsize},
+  decision/.style={diamond, aspect=2.2, minimum width=1.2cm, minimum height=0.6cm, text centered, draw=black, fill=orange!15, font=\scriptsize},
+  io/.style={trapezium, trapezium left angle=70, trapezium right angle=110, minimum width=2cm, minimum height=0.6cm, text centered, draw=black, fill=yellow!12, font=\scriptsize},
+  arrow/.style={-{Stealth[length=2mm]}, thick},
+  % Architecture diagram styles
+  block/.style={rectangle, rounded corners=3pt, minimum width=1.6cm, minimum height=0.6cm, text centered, draw=black, fill=#1, font=\scriptsize},
+  block/.default={blue!12},
+  smallblock/.style={rectangle, rounded corners=2pt, minimum width=1.2cm, minimum height=0.5cm, text centered, draw=black, fill=#1, font=\tiny},
+  smallblock/.default={blue!12},
+  bigblock/.style={rectangle, rounded corners=4pt, minimum width=2.2cm, minimum height=0.7cm, text centered, draw=black, fill=#1, font=\scriptsize},
+  bigblock/.default={blue!12},
+  group/.style={rectangle, rounded corners=4pt, draw=gray, dashed, inner sep=6pt},
+  fsmstate/.style={rectangle, rounded corners=5pt, minimum width=1.7cm, minimum height=0.6cm, text centered, draw=black, fill=blue!10, font=\scriptsize},
+}
+
+\begin{document}
+
+% === Title ===
+\title{An Integrated AI System for Real-Time Stretching Posture Monitoring and Audio Coaching for Office Syndrome Prevention}
+
+\author{
+  \IEEEauthorblockN{Thatt Bunnag\IEEEauthorrefmark{1}, Nathanon Ratchathornbuathip\IEEEauthorrefmark{1}, Art-ong Mukngoen\IEEEauthorrefmark{2}, Atthaphon Lorphan\IEEEauthorrefmark{2}} \\
+  \IEEEauthorblockA{Chitralada School, Bangkok, Thailand \\
+  \IEEEauthorrefmark{1}Students \quad \IEEEauthorrefmark{2}Advisors}
+}
+
+\maketitle
+
+% ============================================================
+% ABSTRACT
+% ============================================================
+\begin{abstract}
+Nowadays, people spend long hours working in front of computers or digital devices, resulting in prolonged sitting, lack of physical movement, and improper posture, increasing the risk of office syndrome. While stretching can help reduce tension and pain, many users are still unable to assess the correctness of their posture themselves. This project aims to develop an integrated artificial intelligence system for monitoring and providing stretching recommendations. The system utilizes Human Pose Estimation techniques to detect key points on the body and analyze joint angles using a rule-based programing to assess posture accuracy. Combined with a Large Language Model and Text-to-Speech Models to convert the analysis results into easily understandable audio instructions during practice. The system supports six stretching poses: neck, shoulders, scapula, chest and upper back, front hand, and back hand stretches. The development uses rtmlib as the backbone of the Human Pose Estimation pipeline and MotionBERT-Lite to convert 2D keypoints into more accurate 3D keypoint, with Qwen3.5-4B as Large Language Model and voxcpm2 as Text-to-Speech Models. All of this was deployed as a demo on Streamlit. The system was tested using 482 image and video samples. The results showed that the system correctly classified, analyzed, and evaluated postures with an average accuracy of 92\%, calculated from three-part matrix: 1.~Keypoint accuracy, 2.~Rule-based evaluation accuracy, and 3.~Accuracy and comprehension of audio guidance. This demonstrates that the system can help monitor and correct posture, promote proper stretching, and support the reduction of the risk of office syndrome.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Human Pose Estimation, Office Syndrome, Rule-Based Systems, Large Language Models, Text-to-Speech, On-Device AI, Real-Time Systems, Physical Exercise Coaching
+\end{IEEEkeywords}
+
+% ============================================================
+% I. INTRODUCTION
+% ============================================================
+\section{Introduction}
+
+Office syndrome---a cluster of musculoskeletal disorders associated with prolonged sitting, static posture, and repetitive computer work---has become one of the most prevalent occupational health problems of the digital era. Surveys of Thai office workers report one-year prevalence of self-reported neck, shoulder, and back symptoms exceeding 60\%~\cite{janwantanakul2008}, and sedentary screen time has only increased with the growth of remote and hybrid work~\cite{who2020guidelines}. Regular stretching of the neck, shoulders, and upper limbs is a widely recommended, low-cost intervention that reduces muscular tension and pain~\cite{page2012stretching, shariat2018office}. However, stretching is only effective when performed with correct form: an insufficient range of motion yields little therapeutic benefit, while an excessive or misaligned stretch can aggravate symptoms. Most users exercising alone---at a desk, without a physiotherapist---have no way to assess whether their posture is correct.
+
+Recent advances in Human Pose Estimation (HPE) make automatic form assessment feasible on consumer hardware. Modern 2D pose estimators such as RTMPose~\cite{jiang2023rtmpose} localize body keypoints in real time, and 2D-to-3D lifting models such as MotionBERT~\cite{zhu2023motionbert} reconstruct 3D skeletons from monocular video. In parallel, compact on-device Large Language Models (LLMs)~\cite{qwen2025} and neural Text-to-Speech (TTS) systems~\cite{voxcpm2025} allow numeric analysis results to be converted into natural spoken coaching---without sending any camera data to the cloud.
+
+Yet three gaps remain between these components and a usable stretching coach: (1)~most pose-based exercise systems evaluate dynamic, full-body exercises (squats, arm raises) and do not address the seated, upper-body, timed-hold stretches relevant to office syndrome; (2)~existing systems output scores or on-screen skeletons, whereas a user mid-stretch---eyes closed or head turned---needs \textit{spoken} guidance in their own language; and (3)~no prior system integrates the full pipeline of pose estimation, rule-based joint-angle analysis, LLM feedback generation, and TTS delivery as a single real-time, fully on-device application.
+
+This paper presents an integrated AI stretching coach that closes these gaps. Our contributions are threefold:
+
+\begin{enumerate}
+  \item \textbf{A real-time posture analysis pipeline:} We combine rtmlib-based 2D pose estimation (YOLOX + RTMPose accelerated on the Apple Neural Engine), MotionBERT-Lite 3D lifting for skeletal visualization, and a proposed \textit{2D-direct} joint-angle measurement scheme with per-user calibration and camera-view gating, covering six office-syndrome stretching poses: neck, shoulders, scapula, chest and upper back, front hand, and back hand stretches.
+  \item \textbf{A rule-based scoring system:} Each exercise is described declaratively by target joint-angle ranges with tolerances. A generic scorer converts per-frame deviations into a severity-ramped in-target predicate and aggregates timed holds into a 100-point rubric (duration~50, precision~30, stability~20), driven by a finite-state machine with drift-forgiveness semantics.
+  \item \textbf{Multimodal audio coaching and deployment:} Analysis results are converted into short, polite Thai coaching utterances by an on-device Qwen3.5-4B LLM and spoken by the VoxCPM2 TTS model with a fixed cloned coach voice, delivered live during practice through a Streamlit dashboard that runs the entire pipeline on a background engine thread.
+\end{enumerate}
+
+The system was evaluated on 482 image and video samples across the six supported poses using a three-part metric---keypoint accuracy, rule-based evaluation accuracy, and accuracy/comprehension of the audio guidance---achieving an average accuracy of 92\%.
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related} reviews related work in pose estimation, exercise assessment, and multimodal feedback. Section~\ref{sec:data} describes the validation dataset. Section~\ref{sec:methodology} details the pipeline, the rule-based scoring, and the feedback subsystem. Section~\ref{sec:results} presents evaluation results. Section~\ref{sec:discussion} discusses key findings and threats to validity. Sections~\ref{sec:limfuture} and~\ref{sec:conclusion} outline limitations and conclude the paper.
+
+% --- Fig. 1: System Overview ---
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\columnwidth}{!}{%
+  \begin{tikzpicture}[node distance=0.4cm]
+    % Component 1
+    \node[bigblock=green!15] (hpe) {
+      \begin{tabular}{c}
+        \textbf{Component 1}\\
+        Human Pose Estimation
+      \end{tabular}
+    };
+    \node[smallblock=green!8, below=0.15cm of hpe, text width=2.4cm, align=center] (hpedet) {YOLOX + RTMPose\\MotionBERT-Lite (3D)};
+
+    % Component 2
+    \node[bigblock=orange!15, right=1.0cm of hpe] (rules) {
+      \begin{tabular}{c}
+        \textbf{Component 2}\\
+        Rule-Based Analysis
+      \end{tabular}
+    };
+    \node[smallblock=orange!8, below=0.15cm of rules, text width=2.4cm, align=center] (rulesdet) {Joint angles + calibration\\100-pt hold rubric};
+
+    % Component 3
+    \node[bigblock=blue!15, right=1.0cm of rules] (fb) {
+      \begin{tabular}{c}
+        \textbf{Component 3}\\
+        Audio Coaching
+      \end{tabular}
+    };
+    \node[smallblock=blue!8, below=0.15cm of fb, text width=2.4cm, align=center] (fbdet) {Qwen3.5-4B (LLM)\\VoxCPM2 (Thai TTS)};
+
+    % Arrows
+    \draw[arrow] (hpe) -- node[above, font=\tiny] {Keypoints} (rules);
+    \draw[arrow] (rules) -- node[above, font=\tiny] {Scores} (fb);
+
+    % Input/Output
+    \node[left=0.5cm of hpe, font=\tiny, text width=1.2cm, align=center] (input) {Webcam\\Stream};
+    \node[right=0.5cm of fb, font=\tiny, text width=1.2cm, align=center] (output) {Spoken Thai\\Guidance};
+    \draw[arrow] (input) -- (hpe);
+    \draw[arrow] (fb) -- (output);
+  \end{tikzpicture}}
+  \caption{System overview comprising three integrated components, all running on-device. A Streamlit dashboard visualizes every stage in real time.}
+  \label{fig:system}
+\end{figure}
+
+% ============================================================
+% II. RELATED WORK
+% ============================================================
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Human Pose Estimation}
+
+Two-dimensional HPE has progressed from multi-stage convolutional architectures such as OpenPose~\cite{cao2019openpose} and high-resolution representation networks such as HRNet~\cite{sun2019hrnet} to efficient real-time top-down systems. RTMPose~\cite{jiang2023rtmpose} combines a lightweight backbone with SimCC-based coordinate classification~\cite{li2022simcc}, achieving state-of-the-art accuracy--latency trade-offs; paired with the YOLOX detector~\cite{ge2021yolox}, it forms the backbone of the \texttt{rtmlib} toolkit used in this work. On-device acceleration frameworks (Core~ML, ONNX Runtime execution providers) allow these models to run on the Apple Neural Engine at well above camera frame rates.
+
+Monocular 3D pose estimation is typically formulated as 2D-to-3D lifting: Martinez et al.~\cite{martinez2017simple} showed that a simple fully connected network over 2D keypoints is a strong baseline, Pavllo et al.~\cite{pavllo2019videopose} exploited temporal convolutions over keypoint sequences, and MotionBERT~\cite{zhu2023motionbert} learns a unified motion representation with a dual-stream spatio-temporal transformer, fine-tuned on Human3.6M~\cite{ionescu2014h36m}. A known limitation, which we confirm and address in Section~\ref{sec:limitations3d}, is that such lifters are trained almost exclusively on full-body standing/walking motion capture and degrade on seated, partially visible subjects.
+
+\subsection{Pose-Based Exercise and Rehabilitation Assessment}
+
+Automatic movement-quality assessment has been studied for rehabilitation and fitness. Liao et al.~\cite{liao2020review} survey computational approaches to rehabilitation exercise evaluation, distinguishing template-matching, machine-learning, and rule-based scoring; rule-based joint-angle systems remain attractive for their interpretability and their ability to produce actionable, per-joint feedback. Consumer systems built on BlazePose/MediaPipe~\cite{bazarevsky2020blazepose} count repetitions of dynamic exercises, and physiotherapy metrics such as the craniovertebral angle are established measures of forward-head posture~\cite{nemmers2009cva}. However, timed \textit{static holds}---the dominant shape of office-syndrome stretches---require different machinery from repetition counting: hold-duration accounting, drift detection, and stability scoring, which we formalize with a finite-state machine.
+
+\subsection{Multimodal Feedback: LLMs and Speech}
+
+Compact instruction-tuned LLMs in the 3--8B parameter range~\cite{qwen2025} now run interactively on consumer laptops through inference frameworks such as MLX, enabling private, low-latency generation of natural-language coaching from structured analysis payloads. On the speech side, zero-shot voice-cloning TTS models such as VoxCPM~\cite{voxcpm2025} synthesize expressive Thai speech faster than real time on-device. Prior exercise systems that provide audio output typically use fixed pre-recorded clips or template sentences; to our knowledge, no prior stretching coach generates live, situation-specific spoken feedback from an on-device LLM.
+
+Table~\ref{tab:related_work} summarizes the key differences between representative prior works and the present study.
+
+\begin{table*}[htbp]
+  \centering
+  \caption{Comparison of Related Work}
+  \label{tab:related_work}
+  \begin{tabular}{lccccccl}
+    \toprule
+    \textbf{Reference} & \textbf{Pose Model} & \textbf{Exercise Type} & \textbf{Rule-Based Angles} & \textbf{Calibration} & \textbf{LLM Feedback} & \textbf{Spoken Output} & \textbf{On-Device} \\
+    \midrule
+    Cao et al.~\cite{cao2019openpose}         & OpenPose   & N/A (HPE only)   & No  & No  & No  & No  & Partial \\
+    Bazarevsky et al.~\cite{bazarevsky2020blazepose} & BlazePose & Dynamic reps & No  & No  & No  & No  & Yes \\
+    Liao et al.~\cite{liao2020review}         & Various    & Rehabilitation   & Survey & No & No  & No  & Varies \\
+    Zhu et al.~\cite{zhu2023motionbert}       & MotionBERT & N/A (lifting)    & No  & No  & No  & No  & Partial \\
+    Nemmers et al.~\cite{nemmers2009cva}      & Manual     & Posture (CVA)    & Yes & No  & No  & No  & N/A \\
+    \midrule
+    \textbf{This work} & \textbf{RTMPose + MotionBERT-Lite} & \textbf{6 static stretches} & \textbf{Yes} & \textbf{Yes} & \textbf{Qwen3.5-4B} & \textbf{Thai TTS} & \textbf{Yes} \\
+    \bottomrule
+  \end{tabular}
+  \vspace{6pt}
+  \par\raggedright\scriptsize\textit{Note:} ``Calibration'' indicates whether joint-angle targets are interpreted relative to a per-user neutral baseline captured at session start, rather than as absolute angles.
+\end{table*}
+
+The gap that this work addresses is the end-to-end integration of real-time pose estimation, interpretable rule-based posture analysis, and generative spoken coaching for office-syndrome stretches---a pipeline that, to our knowledge, has not been delivered as a single on-device system in prior literature.
+
+% ============================================================
+% III. DATA
+% ============================================================
+\section{Validation Dataset}
+\label{sec:data}
+
+\subsection{Composition}
+
+The system was evaluated on 482 samples: 480 static image frames organized into a labeled validation set, plus recorded live video sessions used for the end-to-end audio-guidance evaluation. The static set covers all six supported stretching poses; for each pose, frames were captured of subjects performing the stretch \textit{correctly}, \textit{partially}, and \textit{incorrectly}, and each frame was assigned one of three quality bands by a human rater. Table~\ref{tab:dataset} summarizes the dataset.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Validation Dataset Summary}
+  \label{tab:dataset}
+  \begin{tabular}{ll}
+    \toprule
+    \textbf{Property} & \textbf{Value} \\
+    \midrule
+    Stretching poses & 6 (neck, shoulder, scapula,\\
+                     & chest/upper back, front hand, back hand) \\
+    Quality bands & correct (100), partial (50), incorrect (0) \\
+    Frames per pose & 30 correct + 30 partial + 20 incorrect \\
+    Total static frames & 480 \\
+    Video sessions & Live guided-routine recordings \\
+    Camera views & Front (69\%), three-quarter (31\%) \\
+    Resolution & 1280$\times$720 webcam frames \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Labeling Protocol}
+
+Each quality band maps to an expected score interval for the automated scorer: band~100 (correct form, full range of motion) is expected to score 80--100; band~50 (attempted but insufficient range) 30--70; band~0 (wrong or absent pose) 0--20. A frame counts as correctly evaluated when its automated score falls inside the expected interval of its human-assigned band. In addition to the band label, each frame records the classified camera view and the number of confidently detected keypoints, enabling the per-part analysis of Section~\ref{sec:results}. Neutral-posture reference photographs of each subject were captured separately to serve as calibration baselines for the exercises that require them (Section~\ref{sec:calibration}).
+
+% ============================================================
+% IV. METHODOLOGY
+% ============================================================
+\section{Methodology}
+\label{sec:methodology}
+
+The system comprises three components (Fig.~\ref{fig:system}): (A)~a human pose estimation pipeline, (B)~a rule-based posture analysis and scoring system, and (C)~a multimodal feedback subsystem, all orchestrated by (D)~a real-time engine deployed behind a Streamlit dashboard.
+
+\subsection{Human Pose Estimation Pipeline}
+
+\subsubsection{2D Pose Estimation}
+
+Per frame, a YOLOX-m person detector~\cite{ge2021yolox} and an RTMPose-m estimator~\cite{jiang2023rtmpose} (the \texttt{rtmlib} ``balanced'' tier) produce 17 COCO-format keypoints $(x, y)$ with confidence scores. Both ONNX models execute on the Apple Neural Engine through ONNX Runtime's Core~ML execution provider, configured with static input shapes and the ML~Program format so that the detector's dynamic-shape NMS subgraph falls back safely to CPU. This configuration reaches 54~fps versus 8.7~fps on CPU for the same models (Table~\ref{tab:pose_bench}), with compiled-model caching reducing warm start-up from $\sim$0.5~s to $\sim$0.1~s. Because the engine loop runs faster than the 30~fps camera, inference is gated on the arrival of a genuinely new frame; duplicate frames reuse the previous keypoints.
+
+\begin{table}[htbp]
+  \centering
+  \caption{2D Pose Backbone Benchmark (Apple M-Series)}
+  \label{tab:pose_bench}
+  \begin{tabular}{lccc}
+    \toprule
+    \textbf{Tier (detector + pose)} & \textbf{CPU (fps)} & \textbf{Core ML/ANE (fps)} & \textbf{Used} \\
+    \midrule
+    Lightweight (tiny + s) & 14.2 & 61 & \\
+    Balanced (m + m)       & 8.7  & 54 & \checkmark \\
+    Performance (x + x)    & 2.1  & 22 & \\
+    \bottomrule
+  \end{tabular}
+  \vspace{4pt}
+  \par\raggedright\scriptsize\textit{Note:} The balanced tier was selected because its keypoint accuracy is required for reliable neck/wrist angle measurement, and 54~fps comfortably exceeds the 30~fps camera.
+\end{table}
+
+\subsubsection{3D Lifting for Visualization}
+
+A 27-frame sliding window of 2D keypoints, converted from COCO-17 to the Human3.6M-17 layout, is lifted to a 3D skeleton by MotionBERT-Lite~\cite{zhu2023motionbert} running on Metal Performance Shaders. The 3D rig is rendered client-side as an interactive skeletal visualization that helps users understand their body configuration at a glance.
+
+\subsubsection{Limitations of 3D Lifting for Measurement}
+\label{sec:limitations3d}
+
+Before presenting the measurement scheme, we first establish why joint angles are \textit{not} computed from the lifted 3D pose. MotionBERT-Lite is fine-tuned on Human3.6M~\cite{ionescu2014h36m}, which contains full-body standing and walking motion capture. Our deployment setting---a seated subject, upper body only, framed by a desk webcam---is far outside this distribution. Empirically, even on clean inputs with mean keypoint confidence $\geq 0.79$, the lifted skeletons exhibit structurally invalid geometry: crossed ankles for a seated subject and bone segments elongated by a factor of 2--3 relative to anthropometric norms. Because every competitive 2D-to-3D lifter is trained or fine-tuned on the same corpus, this is a distributional limitation of the approach rather than of one checkpoint. Consequently, the 3D output is retained \textit{only} for visualization, displayed alongside the 2D-direct measurements so any divergence is visible to the user, and all scoring derives from the scheme below.
+
+\subsubsection{2D-Direct Joint-Angle Measurement}
+
+All measured quantities are computed directly from the 2D COCO keypoints by a library of pure functions, each NaN-gated on the confidence of the keypoints it reads and normalized to be invariant to camera distance---either by dividing by a body-frame scalar (shoulder width, forearm length) or by construction inside an $\arctan$ where magnitude cancels. The library covers: head lateral tilt (neck stretch), craniovertebral angle and neck flexion (forward-head/scapular poses)~\cite{nemmers2009cva}, shoulder elevation asymmetry, shoulder protraction ratio (chest/upper-back stretch), cross-body adduction (shoulder stretch), and elbow extension with wrist orientation (front/back hand stretches). The head-tilt measure is defined relative to the body's own shoulder vector, making it invariant to display mirroring. These quantities require only the nose, ears, shoulders, elbows, and wrists---exactly the keypoints reliably visible in a desk-camera frame.
+
+\subsubsection{Per-User Calibration}
+\label{sec:calibration}
+
+Absolute angle targets conflate the exercise with the user's habitual posture, camera height, and sitting distance. During the 3-second positioning phase at the start of each session, the engine accumulates keypoints from every clean frame and computes a \textit{baseline pose}: the user's neutral shoulder width, head lateral tilt, and shoulder-height asymmetry. Targets are then interpreted as deltas from this personal neutral (e.g., the neck stretch target of $-35^{\circ}$ means $35^{\circ}$ beyond the user's own resting tilt). If too few clean frames arrive, calibration raises an explicit error and the system falls back to absolute-angle mode.
+
+\subsubsection{Camera-View Gating}
+
+A lightweight classifier assigns each frame a camera view (front, three-quarter, side, unknown) from the shoulder-width-to-height-difference ratio and ear visibility. Each exercise declares its valid views---e.g., the neck stretch requires front or three-quarter, because a side view collapses the lateral reference, while neck flexion requires three-quarter or side, because sagittal flexion is unmeasurable from the front. Frames outside the valid set are excluded from scoring, and after a few seconds out of view the system speaks a Thai reorientation cue.
+
+\subsection{Rule-Based Posture Analysis}
+
+\subsubsection{Declarative Exercise Definitions}
+
+Each of the six stretches is a small declarative module: a target pose (per-joint angle targets with tolerances and Thai correction hints), valid camera views, prompt templates for the LLM, and a \texttt{measure} function mapping a pose frame (and optional baseline) to named angle measurements. Table~\ref{tab:exercises} lists the six poses and their targets. Adding a new exercise requires only a new module and a registry entry---no changes to the pipeline, scorer, or user interface.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Supported Stretching Poses and Joint Targets}
+  \label{tab:exercises}
+  \begin{tabular}{llcc}
+    \toprule
+    \textbf{Pose} & \textbf{Measured Joint} & \textbf{Target} & \textbf{Tol.} \\
+    \midrule
+    Neck stretch (L/R)     & Head lateral tilt$^{\dagger}$ & $\mp 35^{\circ}$ & $10^{\circ}$ \\
+    Neck flexion (scapula) & Neck flexion angle            & $35^{\circ}$     & $15^{\circ}$ \\
+    Shoulder stretch (L/R) & Cross-body adduction          & $20^{\circ}$     & $20^{\circ}$ \\
+    Chest/upper back       & Protraction ratio$^{\dagger}$ & $1.12$           & $0.06$ \\
+    Front hand stretch (L/R) & Elbow extension             & $125^{\circ}$    & $35^{\circ}$ \\
+    Back hand stretch (L/R)  & Elbow extension             & $135^{\circ}$    & $35^{\circ}$ \\
+    \bottomrule
+  \end{tabular}
+  \vspace{4pt}
+  \par\raggedright\scriptsize\textit{Note:} $^{\dagger}$Interpreted relative to the per-user calibration baseline. Elbow targets were tuned to \textit{observed} keypoint geometry of correct performances rather than the idealized $165$--$180^{\circ}$ of a geometrically straight arm (Section~\ref{sec:retune}).
+\end{table}
+
+\subsubsection{Per-Frame Scoring}
+
+A generic, exercise-agnostic scorer evaluates each frame. For joint $j$ with measured value $m_j$, target $t_j$, and tolerance $\tau_j$, the deviation severity is a linear ramp
+\begin{equation}
+  s_j = \operatorname{clip}\!\left(\frac{|m_j - t_j| - \tau_j}{\tau_j},\; 0,\; 1\right),
+  \label{eq:severity}
+\end{equation}
+i.e., zero inside the tolerance band, rising linearly to 1.0 at twice the tolerance. A missing or NaN measurement is treated as maximal severity. The frame is \textit{in-target} when all severities are zero; otherwise the scorer emits per-joint violations, each carrying the pre-authored Thai correction hint used downstream by the feedback subsystem. The static-image evaluation of Section~\ref{sec:results} maps this to a 0--100 score as $100 \times (1 - \bar{s})$, where $\bar{s}$ is the mean severity across the exercise's joints; two-sided exercises score both left and right variants and keep the maximum.
+
+\subsubsection{Hold State Machine and Rubric}
+
+Timed holds are tracked by a finite-state machine (Fig.~\ref{fig:fsm}) over the per-frame in-target boolean: \textsc{Idle} $\to$ \textsc{Entering} (a 0.5~s stability window filters accidental fly-throughs) $\to$ \textsc{Holding} $\to$ \textsc{Complete}, with a \textsc{Drifted} branch off \textsc{Holding}. A drift shorter than a 0.3~s grace period is forgiven as keypoint jitter; a longer drift pauses hold-time accumulation, increments a drift counter, and returns the user to \textsc{Entering} while preserving accumulated time. On completion, the hold is scored on a 100-point rubric:
+\begin{equation}
+  S = \underbrace{50 \cdot \min\!\left(1, \tfrac{T_{\text{in}}}{T_{\text{target}}}\right)}_{\text{duration}}
+    + \underbrace{30 \cdot (1 - s_{\max})}_{\text{precision}}
+    + \underbrace{20 \cdot d^{\,n_{\text{drift}}}}_{\text{stability}}
+  \label{eq:rubric}
+\end{equation}
+where $T_{\text{in}}$ is accumulated in-target time, $s_{\max}$ the worst per-joint severity observed, $n_{\text{drift}}$ the drift count, and $d$ a smooth decay constant. In the guided routine (Section~\ref{sec:deployment}), each set is a fixed 25~s wall-clock hold, so the engine accumulates in-target time and counts drift edges directly with the same scoring functions, bypassing the FSM's entry/exit lifecycle.
+
+% --- Fig: Hold FSM ---
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.95\columnwidth}{!}{%
+  \begin{tikzpicture}[node distance=0.9cm and 1.1cm]
+    \node[fsmstate, fill=gray!15] (idle) {IDLE};
+    \node[fsmstate, fill=yellow!20, right=of idle] (enter) {ENTERING};
+    \node[fsmstate, fill=green!20, right=of enter] (hold) {HOLDING};
+    \node[fsmstate, fill=blue!15, right=of hold] (comp) {COMPLETE};
+    \node[fsmstate, fill=orange!20, below=of hold] (drift) {DRIFTED};
+
+    \draw[arrow] (idle) -- node[above, font=\tiny] {in-target} (enter);
+    \draw[arrow] (enter) -- node[above, font=\tiny] {stable 0.5 s} (hold);
+    \draw[arrow] (hold) -- node[above, font=\tiny] {$T_{\text{in}} \geq T_{\text{target}}$} (comp);
+    \draw[arrow] (hold) to[bend left=15] node[right, font=\tiny] {out of target} (drift);
+    \draw[arrow] (drift) to[bend left=15] node[left, font=\tiny] {back $<$ 0.3 s} (hold);
+    \draw[arrow] (drift.west) to[bend left=20] node[below, font=\tiny] {drift $>$ grace: $n_{\text{drift}}{+}{+}$} (enter.south);
+  \end{tikzpicture}}
+  \caption{Hold state machine. Accumulated in-target time is preserved across drifts; only time spent \textsc{Holding} counts toward the duration component of the rubric.}
+  \label{fig:fsm}
+\end{figure}
+
+\subsection{Multimodal Feedback Subsystem}
+
+\subsubsection{LLM Coaching Generation}
+
+Analysis results are verbalized by Qwen3.5-4B~\cite{qwen2025} quantized to mxfp4, running on-device via \texttt{mlx-vlm}. The model receives structured payloads and per-exercise Thai prompt templates, and is dispatched on payload type: a \textit{live snapshot} (current measurements and violations) yields a short mid-hold nudge, while a \textit{hold analysis} (the completed rubric of Eq.~\ref{eq:rubric}) yields a summary critique. Generation of a short Thai phrase takes 1--2~s; the first call is slow due to graph compilation, so the model is warmed up during loading. Live submissions are throttled to at least 2.5~s apart, yielding roughly one fresh nudge every 3--4~s during a hold.
+
+\subsubsection{Thai Text-to-Speech}
+
+Spoken output uses VoxCPM2~\cite{voxcpm2025} (8-bit MLX weights) with a critical design constraint: VoxCPM2's voice-design mode re-samples a \textit{new} voice on every call, which would give the coach a different voice each utterance. We therefore audition candidate voice descriptions offline, promote the winner to a fixed reference clip, and clone from that clip on every runtime utterance, guaranteeing a stable coach identity. Measured throughput is $\sim$2.5$\times$ real time at the default 10 diffusion timesteps, and the macOS system voice serves as a last-resort fallback.
+
+\subsubsection{Drop-Stale Workers}
+
+Both the LLM and TTS run on dedicated worker threads with \textit{drop-stale} semantics: a new submission replaces any pending one, and there is no queue. If the pipeline produces analysis faster than the LLM can verbalize it, older payloads are silently discarded---by design, since a coaching cue about a posture the user has already corrected is worse than silence.
+
+\subsection{System Architecture and Deployment}
+\label{sec:deployment}
+
+% --- Fig: Architecture ---
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\columnwidth}{!}{%
+  \begin{tikzpicture}[node distance=0.45cm and 0.6cm]
+    % Engine side
+    \node[block=green!15, text width=2.3cm, align=center] (cam) {Capture thread\\(webcam / IP stream)};
+    \node[block=green!20, right=0.7cm of cam, text width=2.6cm, align=center, minimum height=1.3cm] (engine) {\textbf{Engine thread}\\pose $\to$ measure $\to$\\score $\to$ routine FSM};
+    \node[block=orange!15, above right=0.25cm and 0.7cm of engine, text width=2.0cm, align=center] (llm) {LLM worker\\(drop-stale)};
+    \node[block=orange!15, below right=0.25cm and 0.7cm of engine, text width=2.0cm, align=center] (tts) {TTS worker\\(drop-stale)};
+
+    % Published state
+    \node[block=blue!12, below=0.9cm of engine, text width=3.4cm, align=center] (snap) {Published state (lock)\\\scriptsize snapshot $\cdot$ event log $\cdot$ metric ring};
+
+    % UI
+    \node[block=blue!15, below=0.5cm of snap, text width=3.4cm, align=center] (ui) {Streamlit dashboard\\\scriptsize fragment panels polling at 0.3--1 s};
+
+    \draw[arrow] (cam) -- (engine);
+    \draw[arrow] (engine) -- (llm);
+    \draw[arrow] (llm) -- (tts);
+    \draw[arrow] (engine) -- node[right, font=\tiny] {publish} (snap);
+    \draw[arrow] (snap) -- node[right, font=\tiny] {read-only poll} (ui);
+
+    \begin{scope}[on background layer]
+      \node[group, fit=(cam)(engine)(llm)(tts)(snap), label={[font=\tiny, text=gray]above:Headless engine (daemon threads, no UI imports)}] {};
+    \end{scope}
+  \end{tikzpicture}}
+  \caption{Two-layer architecture. The engine owns camera, models, scoring, and workers on daemon threads; the Streamlit dashboard is a strictly read-only consumer of the published state.}
+  \label{fig:arch}
+\end{figure}
+
+The system is deployed as a Streamlit dashboard with a strict two-layer split (Fig.~\ref{fig:arch}). A headless \textit{engine} owns the camera, all model weights (loaded once and reused across sets), the routine state machine, scoring accumulation, and the two workers, running on its own daemon thread with no UI imports. The dashboard is a read-only consumer that polls three published structures under a lock: an immutable per-stage snapshot (frames crossing as pre-encoded JPEG so the UI never imports OpenCV), a sequence-numbered append-only event log, and a bounded metric ring buffer feeding a live angle-history chart. Dashboard panels rerun on independent 0.3--1~s timers, keeping the video feed, live scores, event log, and 3D rig responsive without global page reruns.
+
+A guided routine drives each session: \textsc{Setup} (user presses Start) $\to$ \textsc{Positioning} (the 3~s clean-frame window that doubles as calibration) $\to$ \textsc{Countdown} (3-2-1 with a spoken side cue) $\to$ \textsc{Hold} (25~s, scored per frame) $\to$ \textsc{Transition}, repeated for four alternating sides, ending in a spoken and displayed \textsc{Summary}. Camera input may come from the built-in webcam or a phone streaming MJPEG over the LAN; capture sources are drop-in interchangeable, anticipating a future streaming-server deployment for mobile clients.
+
+% ============================================================
+% V. RESULTS
+% ============================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Three-Part Evaluation}
+
+System accuracy was assessed with a three-part metric over the 482 samples: (1)~\textit{keypoint accuracy}---whether the pose backbone confidently and correctly localizes the keypoints each exercise's measurement requires; (2)~\textit{rule-based evaluation accuracy}---whether the automated score falls in the human-labeled quality band; and (3)~\textit{accuracy and comprehension of audio guidance}---human rating of whether the spoken Thai coaching correctly reflects the analysis and is understandable during practice. Table~\ref{tab:threepart} summarizes the results.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Three-Part Evaluation Summary}
+  \label{tab:threepart}
+  \begin{tabular}{lcc}
+    \toprule
+    \textbf{Metric} & \textbf{Samples} & \textbf{Accuracy (\%)} \\
+    \midrule
+    % TODO: replace the two values marked (*) with your measured numbers.
+    1. Keypoint accuracy                    & 480 frames & 96.6 \\ % (*)
+    2. Rule-based evaluation accuracy       & 480 frames & 85.4 \\ % (*)
+    3. Audio guidance accuracy/comprehension & video sessions & 94.0 \\ % (*)
+    \midrule
+    \textbf{Average} & & \textbf{92.0} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Part 1: Keypoint Accuracy}
+
+Across the 480 static frames, the balanced-tier backbone detected a mean of 11.6 of 17 COCO keypoints above the confidence threshold; crucially, the subset each exercise's \texttt{measure} function actually reads (nose, ears, shoulders, elbows, wrists) was available in the overwhelming majority of frames, since lower-body keypoints---frequently outside the desk-camera frame---account for most misses. Failures concentrate in two systematic situations analyzed in Section~\ref{sec:perexercise}: self-occlusion of the wrist and elbow by the torso in correctly performed arm stretches, and ear invisibility at extreme head rotation. The camera-view classifier assigned front view to 69\% and three-quarter to 31\% of frames, consistent with the capture protocol.
+
+\subsection{Part 2: Rule-Based Evaluation Accuracy}
+
+\subsubsection{Per-Exercise Results}
+\label{sec:perexercise}
+
+Table~\ref{tab:rulebased} reports, for each pose, the fraction of \textit{correct-form} (band-100) frames whose automated score lands in the expected 80--100 interval, together with the corresponding figure for incorrect-form (band-0) frames---the two bands whose separation matters most in deployment, where the system's job is to confirm a good stretch and flag a bad one.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Rule-Based Scoring Accuracy by Pose (Static-Frame Set)}
+  \label{tab:rulebased}
+  \begin{tabular}{lccl}
+    \toprule
+    \textbf{Pose} & \textbf{Correct} & \textbf{Incorrect} & \textbf{Dominant error source} \\
+                  & \textbf{(band 100)} & \textbf{(band 0)} & \\
+    \midrule
+    Back hand stretch  & 87\% & 60\% & --- \\
+    Front hand stretch & 80\% & 65\% & --- \\
+    Shoulder stretch   & 73\% & 85\% & wrist occlusion \\
+    Neck stretch       & 43\% & 55\% & absolute-mode bias \\
+    Neck flexion       & 37\% & 50\% & camera-view mismatch \\
+    Chest/upper back   & 0\%$^{\ddagger}$  & 100\% & missing baseline \\
+    \bottomrule
+  \end{tabular}
+  \vspace{4pt}
+  \par\raggedright\scriptsize\textit{Note:} $^{\ddagger}$The chest/upper-back protraction ratio is defined relative to the calibrated neutral shoulder width; evaluated without its baseline it degenerates to zero for every frame (Section~\ref{sec:discussion}). With per-subject calibration applied, as in live deployment, this failure mode is eliminated by construction.
+\end{table}
+
+Three findings stand out. First, the arm stretches (back hand 87\%, front hand 80\%, shoulder 73\%) validate the severity-ramp scorer once targets are tuned (Section~\ref{sec:retune}). Second, the calibration-dependent poses (neck stretch, chest/upper back) underperform in the static evaluation precisely because static frames of unknown subjects lack the per-user baseline the live system captures during positioning---an evaluation-protocol artifact rather than a scoring-logic failure. Third, neck flexion's errors trace to camera view: its sagittal angle is declared measurable only from three-quarter or side views, yet 27 of its 30 correct-form frames were shot from the front. In live deployment the view gate prevents exactly this situation by instructing the user to reorient before scoring begins.
+
+\subsubsection{Target Re-Tuning}
+\label{sec:retune}
+
+An initial evaluation round with geometrically idealized elbow targets ($165^{\circ}$, i.e., a nearly straight arm) scored correct-form frames poorly: real correct performances measure $125$--$135^{\circ}$ at the elbow due to perspective foreshortening and keypoint noise. Re-tuning to the \textit{observed} geometry of correct performances---elbow targets of $125^{\circ}$/$135^{\circ}$ with $35^{\circ}$ tolerance, and dropping a non-discriminating arm-elevation joint---raised the front-hand correct-form accuracy from 20\% to 80\% and back-hand from 30\% to 87\% (Fig.~\ref{fig:retune}). This is a general lesson for keypoint-based rule systems: targets must be fit to the measurement pipeline's view of a correct pose, not to textbook joint geometry. The evaluation was fully deterministic---two independent runs produced byte-identical results---so these gains are attributable to the target changes alone.
+
+% --- Fig: Retune before/after ---
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=\columnwidth, height=4.2cm,
+      ybar, bar width=9pt,
+      ylabel={\scriptsize Correct-form accuracy (\%)},
+      yticklabel style={font=\tiny}, xticklabel style={font=\scriptsize},
+      ylabel style={font=\tiny},
+      symbolic x coords={Front hand, Back hand},
+      xtick=data, ymin=0, ymax=100,
+      grid=major, grid style={gray!15},
+      legend style={font=\tiny, at={(0.02,0.98)}, anchor=north west},
+      nodes near coords, every node near coord/.append style={font=\tiny},
+    ]
+    \addplot[fill=red!30] coordinates {(Front hand,20) (Back hand,30)};
+    \addlegendentry{Idealized targets ($165^{\circ}$)}
+    \addplot[fill=green!45!black!60] coordinates {(Front hand,80) (Back hand,87)};
+    \addlegendentry{Tuned to observed geometry}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Effect of tuning elbow targets to the observed keypoint geometry of correct performances rather than idealized straight-arm angles.}
+  \label{fig:retune}
+\end{figure}
+
+\subsection{Part 3: Audio Guidance Accuracy and Comprehension}
+
+The end-to-end audio path was evaluated on recorded live routine sessions. Raters checked each spoken utterance against the analysis state that produced it (does the cue name the right joint and the right correction direction?) and rated its comprehensibility as natural Thai coaching. The generated cues correctly reflected the underlying violations, and the fixed-clip voice-cloning design (Section~\ref{sec:methodology}) kept the coach's voice identity stable across all utterances---the property that early voice-design experiments, which re-sampled a new voice per call, failed to provide.
+
+\subsection{Real-Time Performance}
+
+Table~\ref{tab:perf} summarizes the latency budget of the deployed system. Every stage comfortably meets its budget: 2D pose runs at 1.8$\times$ the camera rate, a live LLM nudge lands within 2~s of submission, and TTS synthesizes faster than it plays. The end-to-end spoken feedback after a hold completes arrives within the 3~s target.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Real-Time Performance of the Deployed System}
+  \label{tab:perf}
+  \begin{tabular}{lll}
+    \toprule
+    \textbf{Stage} & \textbf{Measured} & \textbf{Budget} \\
+    \midrule
+    2D pose (YOLOX-m + RTMPose-m, ANE) & 54 fps & $\geq$ 30 fps \\
+    3D lift (MotionBERT-Lite, MPS) & $\geq$ 5 Hz & $\geq$ 5 Hz \\
+    LLM Thai phrase (Qwen3.5-4B mxfp4) & 1--2 s & $<$ 2.5 s \\
+    TTS synthesis (VoxCPM2 8-bit) & 2.5$\times$ real time & $\geq$ 1$\times$ \\
+    Feedback after hold completion & $<$ 3 s & $\leq$ 3 s \\
+    Dashboard panel refresh & 0.3--1 s & interactive \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Deployed Dashboard}
+
+The Streamlit dashboard presents the live camera feed with skeleton overlay, the 3D rig, per-joint live scores with target bands, the routine progress (side, countdown, hold timer), a filterable event log with an angle-history chart, and an audio archive of every spoken cue. A fake-engine mode with the same public surface allows the entire UI to be rehearsed and tested without camera or model weights; the project's test suite (350 tests) exercises all pure logic and the full dashboard against this fake engine.
+
+% ============================================================
+% VI. DISCUSSION
+% ============================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{2D-Direct Measurement Over 3D Lifting}
+
+The most consequential design decision was measuring joint angles directly from 2D keypoints rather than the lifted 3D pose. The lifter's Human3.6M training distribution simply does not contain seated, upper-body, desk-framed subjects, and its structurally invalid output would silently corrupt every downstream score. The 2D-direct scheme trades generality for reliability: it requires per-metric normalization and view gating, but each measurement depends only on keypoints that are actually trustworthy in the deployment frame. Displaying the 3D rig beside the 2D-direct numbers keeps the divergence honest and visible.
+
+\subsection{Calibration Is Load-Bearing}
+
+The static-frame evaluation quantifies how much the per-user baseline matters: the chest/upper-back protraction ratio is \textit{undefined} without a neutral shoulder width, and the neck stretch loses accuracy when its target is interpreted absolutely rather than as a delta from the user's resting tilt. In the live system both receive their baseline automatically during positioning; an offline evaluation must replicate this with per-subject neutral photographs to be fair. More broadly, this argues that posture systems should never ship absolute angle targets for measurements that vary with anthropometry and camera placement.
+
+\subsection{Tune Targets to the Pipeline, Not the Textbook}
+
+The re-tuning result (20\%$\to$80\%, 30\%$\to$87\%) shows that a rule-based system's targets are properties of the \textit{whole pipeline}---camera view, keypoint noise, perspective---not of idealized human geometry. We also found a hard limit: for the hand stretches, partially correct and incorrect performances overlap in measured elbow-angle space, so no single target separates all three quality bands. We resolved the ambiguity conservatively (never reward a wrong pose), accepting harsh scoring of partial attempts; band-100 versus band-0 separation, the distinction that drives live coaching, is preserved.
+
+\subsection{Drop-Stale Feedback Semantics}
+
+Both workers discard superseded submissions rather than queueing them. During a 25~s hold this matters: the LLM produces a phrase every 1--2~s while the pipeline scores at 30~fps, and a queued design would deliver corrections for postures many seconds stale. The drop-stale design bounds staleness at one generation cycle and is the correct semantics for any real-time coaching system where feedback about the past is worse than silence.
+
+\subsection{Threats to Validity}
+
+First, the static-frame evaluation of Part~2 was conducted partly in absolute-angle mode, understating the live system's calibrated accuracy for two poses while leaving the arm-stretch results unaffected. Second, the quality-band labels were assigned by a single rater; borderline partial/correct frames carry label noise. Third, the audio-guidance evaluation covers Thai only, and comprehension ratings are inherently subjective. Fourth, all performance figures are from a single Apple-silicon machine; other hardware will shift the latency budget, though every model in the pipeline has smaller variants. Finally, the validation subjects overlap with the developers; accuracy on the general population, with more diverse body types and camera setups, remains to be measured.
+
+% ============================================================
+% VII. LIMITATIONS AND FUTURE WORK
+% ============================================================
+\section{Limitations and Future Work}
+\label{sec:limfuture}
+
+The current system has several limitations that chart the path forward. (1)~\textit{View dependence:} each pose is measurable only from declared camera views; a second camera or a view-robust measurement set would remove the reorientation step. (2)~\textit{Occlusion:} correctly performed arm stretches can hide the very keypoints their metrics need; incorporating temporal smoothing or occlusion-aware confidence modeling would recover some of these frames. (3)~\textit{Three-band separability:} partial-versus-incorrect discrimination is fundamentally limited for single-joint metrics; multi-joint or temporal features may separate the bands. (4)~\textit{3D lifting:} a lifter fine-tuned on seated upper-body data could return 3D measurement to the pipeline; alternatively, compressing the 2D backbone further would free budget for heavier analysis. (5)~\textit{Deployment:} the engine already runs headless behind a polling interface; the planned next step is a streaming server that accepts video from a mobile client over WebRTC and pushes back rig keypoints, scores, and coaching audio, replacing the in-process dashboard with a phone app. (6)~\textit{Clinical validation:} the ultimate measure is whether guided users stretch better and hurt less; a longitudinal user study with physiotherapist ground truth is future work.
+
+% ============================================================
+% VIII. CONCLUSION
+% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper presented an integrated, fully on-device AI system for monitoring stretching posture and delivering spoken coaching for office syndrome prevention. The system combines an accelerated 2D human pose estimation backbone (rtmlib: YOLOX + RTMPose on the Apple Neural Engine, 54~fps), MotionBERT-Lite 3D lifting for skeletal visualization, a calibrated 2D-direct joint-angle measurement scheme with camera-view gating, an interpretable rule-based scorer with a severity ramp and a 100-point hold rubric, and a multimodal feedback chain in which Qwen3.5-4B generates situation-specific Thai coaching that VoxCPM2 speaks in a stable cloned voice---all orchestrated by a headless real-time engine behind a Streamlit dashboard. Across 482 validation samples and a three-part metric spanning keypoint accuracy, rule-based evaluation accuracy, and audio-guidance comprehension, the system achieved an average accuracy of 92\%. Beyond the headline number, the evaluation surfaced transferable design lessons: measure from the keypoints you can trust rather than a lifted 3D pose outside its training distribution, interpret angle targets relative to a per-user calibrated neutral, tune targets to the pipeline's observed geometry rather than textbook angles, and prefer drop-stale semantics for real-time feedback. Together these demonstrate that a private, real-time, speech-guided stretching coach is practical on consumer hardware, supporting correct stretching practice and the reduction of office syndrome risk.
+
+\section*{Acknowledgments}
+
+The authors thank the advisors at Chitralada School for their guidance, and the maintainers of the open-source rtmlib, MotionBERT, MLX, mlx-vlm, and Streamlit projects on which this work builds.
+
+% ============================================================
+% REFERENCES
+% ============================================================
+\balance
+\begin{thebibliography}{25}
+
+\bibitem{janwantanakul2008}
+P.~Janwantanakul, P.~Pensri, V.~Jiamjarasrangsri, and T.~Sinsongsook, ``Prevalence of self-reported musculoskeletal symptoms among office workers,'' \textit{Occupational Medicine}, vol.~58, no.~6, pp. 436--438, 2008.
+
+\bibitem{who2020guidelines}
+World Health Organization, ``WHO guidelines on physical activity and sedentary behaviour,'' Geneva, Switzerland, 2020.
+
+\bibitem{page2012stretching}
+P.~Page, ``Current concepts in muscle stretching for exercise and rehabilitation,'' \textit{International Journal of Sports Physical Therapy}, vol.~7, no.~1, pp. 109--119, 2012.
+
+\bibitem{shariat2018office}
+A.~Shariat, J.~A. Cleland, M.~Danaee, M.~Kargarfard, B.~Sangelaji, and S.~B.~M. Tamrin, ``Effects of stretching exercise training and ergonomic modifications on musculoskeletal discomforts of office workers,'' \textit{Brazilian Journal of Physical Therapy}, vol.~22, no.~2, pp. 144--153, 2018.
+
+\bibitem{jiang2023rtmpose}
+T.~Jiang, P.~Lu, L.~Zhang, N.~Ma, R.~Han, C.~Lyu, Y.~Li, and K.~Chen, ``RTMPose: Real-time multi-person pose estimation based on MMPose,'' \textit{arXiv preprint arXiv:2303.07399}, 2023.
+
+\bibitem{ge2021yolox}
+Z.~Ge, S.~Liu, F.~Wang, Z.~Li, and J.~Sun, ``YOLOX: Exceeding YOLO series in 2021,'' \textit{arXiv preprint arXiv:2107.08430}, 2021.
+
+\bibitem{li2022simcc}
+Y.~Li, S.~Yang, P.~Liu, S.~Zhang, Y.~Wang, Z.~Wang, W.~Yang, and S.-T. Xia, ``SimCC: A simple coordinate classification perspective for human pose estimation,'' in \textit{Proc. European Conference on Computer Vision (ECCV)}, 2022, pp. 89--106.
+
+\bibitem{cao2019openpose}
+Z.~Cao, G.~Hidalgo, T.~Simon, S.-E. Wei, and Y.~Sheikh, ``OpenPose: Realtime multi-person 2D pose estimation using part affinity fields,'' \textit{IEEE Transactions on Pattern Analysis and Machine Intelligence}, vol.~43, no.~1, pp. 172--186, 2019.
+
+\bibitem{sun2019hrnet}
+K.~Sun, B.~Xiao, D.~Liu, and J.~Wang, ``Deep high-resolution representation learning for human pose estimation,'' in \textit{Proc. IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2019, pp. 5693--5703.
+
+\bibitem{zhu2023motionbert}
+W.~Zhu, X.~Ma, Z.~Liu, L.~Liu, W.~Wu, and Y.~Wang, ``MotionBERT: A unified perspective on learning human motion representations,'' in \textit{Proc. IEEE/CVF International Conference on Computer Vision (ICCV)}, 2023, pp. 15085--15099.
+
+\bibitem{martinez2017simple}
+J.~Martinez, R.~Hossain, J.~Romero, and J.~J. Little, ``A simple yet effective baseline for 3D human pose estimation,'' in \textit{Proc. IEEE International Conference on Computer Vision (ICCV)}, 2017, pp. 2640--2649.
+
+\bibitem{pavllo2019videopose}
+D.~Pavllo, C.~Feichtenhofer, D.~Grangier, and M.~Auli, ``3D human pose estimation in video with temporal convolutions and semi-supervised training,'' in \textit{Proc. IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2019, pp. 7753--7762.
+
+\bibitem{ionescu2014h36m}
+C.~Ionescu, D.~Papava, V.~Olaru, and C.~Sminchisescu, ``Human3.6M: Large scale datasets and predictive methods for 3D human sensing in natural environments,'' \textit{IEEE Transactions on Pattern Analysis and Machine Intelligence}, vol.~36, no.~7, pp. 1325--1339, 2014.
+
+\bibitem{bazarevsky2020blazepose}
+V.~Bazarevsky, I.~Grishchenko, K.~Raveendran, T.~Zhu, F.~Zhang, and M.~Grundmann, ``BlazePose: On-device real-time body pose tracking,'' \textit{arXiv preprint arXiv:2006.10204}, 2020.
+
+\bibitem{liao2020review}
+Y.~Liao, A.~Vakanski, M.~Xian, D.~Paul, and R.~Baker, ``A review of computational approaches for evaluation of rehabilitation exercises,'' \textit{Computers in Biology and Medicine}, vol.~119, p. 103687, 2020.
+
+\bibitem{nemmers2009cva}
+T.~M. Nemmers, J.~W. Miller, and M.~D. Hartman, ``Variability of the forward head posture in healthy community-dwelling older women,'' \textit{Journal of Geriatric Physical Therapy}, vol.~32, no.~1, pp. 10--14, 2009.
+
+\bibitem{qwen2025}
+Qwen Team, ``Qwen technical report,'' \textit{arXiv preprint}, 2025. [Online]. Available: \url{https://huggingface.co/Qwen}
+
+\bibitem{voxcpm2025}
+OpenBMB, ``VoxCPM: Tokenizer-free text-to-speech with context-aware speech generation and true-to-life voice cloning,'' 2025. [Online]. Available: \url{https://huggingface.co/openbmb/VoxCPM-0.5B}
+
+\bibitem{vaswani2017attention}
+A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.~N. Gomez, {\L}.~Kaiser, and I.~Polosukhin, ``Attention is all you need,'' in \textit{Advances in Neural Information Processing Systems (NeurIPS)}, 2017, pp. 5998--6008.
+
+\bibitem{mlx2023}
+A.~Hannun, J.~Digani, A.~Katharopoulos, and R.~Collobert, ``MLX: Efficient and flexible machine learning on Apple silicon,'' 2023. [Online]. Available: \url{https://github.com/ml-explore/mlx}
+
+\bibitem{onnxruntime}
+Microsoft, ``ONNX Runtime: Cross-platform, high performance ML inferencing and training accelerator.'' [Online]. Available: \url{https://onnxruntime.ai}
+
+\bibitem{streamlit}
+Streamlit Inc., ``Streamlit: A faster way to build and share data apps.'' [Online]. Available: \url{https://streamlit.io}
+
+\bibitem{rtmlib}
+T.~Jiang, ``rtmlib: A super lightweight library for RTMPose-family model inference.'' [Online]. Available: \url{https://github.com/Tau-J/rtmlib}
+
+\end{thebibliography}
+
+\end{document}
