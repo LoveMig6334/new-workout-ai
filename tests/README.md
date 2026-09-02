@@ -2,7 +2,7 @@
 
 Four sections, each runnable on its own with `uv run pytest tests/<section>`.
 
-## `tests/pipeline/` — shared pose pipeline (115 tests)
+## `tests/pipeline/` — shared pose pipeline (138 tests)
 
 The stages every exercise mode runs through. Owns:
 
@@ -17,7 +17,8 @@ The stages every exercise mode runs through. Owns:
 | `test_pose3d_smoke.py` | `pose3d.py` (MotionBERT lift, gated on MotionBERT weights + `vendor/motionbert/`) |
 | `test_types.py` | `analysis/types.py` (`PoseFrame`, `RuleViolation`, `HoldAnalysis`, `LiveSnapshot`) |
 | `test_worker.py` | `feedback/worker.py` (`LLMWorker`, drop-stale + kwargs forwarding) |
-| `test_llm_smoke.py` | `feedback/llm.py` (gated on Qwen weights — covers `HoldAnalysis` payloads) |
+| `test_llm_client.py` | `feedback/llm.py` (`ThaiCoachLLM` as an HTTP client for the `local-mtp` Qwen endpoint: request shape incl. `enable_thinking=false`, `<think>` stripping, env overrides, `ensure_server` / `start_server` with an injected transport + fake `local-mtp`) |
+| `test_llm_smoke.py` | `feedback/llm.py` against the real `local-mtp` endpoint (skips when it is not running — covers `HoldAnalysis` + `LiveSnapshot` payloads) |
 
 ## `tests/office_syndrome/` — timed-hold stretches mode (101 tests)
 
@@ -54,7 +55,7 @@ deps, so no weights are needed anywhere in this section.
 | `test_fake.py` | `engine/fake.py` (`FakeEngine`: same `PipelineEngine` surface, no weights, for UI rehearsal/tests) |
 | `test_engine.py` | `engine/engine.py` (`PipelineEngine` end-to-end against fake deps: load steps, routine loop, events, snapshots) |
 
-## `tests/webui/` — Streamlit dashboard (83 tests)
+## `tests/webui/` — Streamlit dashboard (89 tests)
 
 The consumer side: `main.py` launches `src/webui/app.py`, which polls a
 `PipelineEngine` (or `FakeEngine`, via `WORKOUT_UI_ENGINE=fake`) through
@@ -63,7 +64,7 @@ weights or a real camera.
 
 | File | Module under test |
 |---|---|
-| `test_entrypoint.py` | `main.py` (`build_command` / `main` — the `streamlit run` launcher) |
+| `test_entrypoint.py` | `main.py` (`build_command` / `main` — the `streamlit run` launcher, plus the `local-mtp start 9b` head start: `llm_start_command` / `start_llm_endpoint`) |
 | `test_nav.py` | `webui/nav.py` (page rail, Minimize CSS) |
 | `test_theme.py` | `webui/theme.py` (single-screen CSS: image cap, hidden header / auto-nav) |
 | `test_app_shell.py` | `webui/app.py` (page renders without exceptions, KlaiSen branding, default page, sidebar buttons, ⚙ Setting sliders, the 5-step grid, timeline ▶ Play / ⏸ Pause) |
@@ -95,7 +96,7 @@ uv run pytest tests/pipeline           # shared pose pipeline only
 uv run pytest tests/office_syndrome    # stretches mode only
 uv run pytest tests/engine             # headless pipeline engine only
 uv run pytest tests/webui              # Streamlit dashboard only
-uv run pytest -k "not smoke"           # skip everything that loads heavy weights
+uv run pytest -k "not smoke"           # skip everything that loads heavy weights or needs the local-mtp endpoint
 ```
 
 `tests/conftest.py` adds `src/` to `sys.path` so imports work as `from analysis.* import ...` without an editable install. `pythonpath = ["src"]` in `pyproject.toml` does the same for `python -m pytest`. Both are intentional; removing one breaks the other invocation.

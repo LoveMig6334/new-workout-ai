@@ -10,7 +10,7 @@ def test_preflight_returns_named_checks():
     names = [name for name, _, _ in preflight()]
     assert "python packages" in names
     assert "pose weights" in names
-    assert "llm weights" in names
+    assert "llm endpoint" in names
     assert "tts weights" in names
     assert "coach voice" in names
     assert "ffmpeg" in names

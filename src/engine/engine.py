@@ -106,8 +106,10 @@ _STARTUP_HINTS = {
     "RTMPose/YOLOX ONNX weights",
     "pose3d": "re-clone MotionBERT into vendor/motionbert (visualization only; "
     "the demo runs without it)",
-    "llm": "run `uv run python scripts/download_models.py` to fetch "
-    "models/qwen3_5_4b_mxfp4",
+    "llm": "the Thai coach runs on the machine-local `local-mtp` endpoint "
+    "(Qwen3.5-9B, port 8001): make sure `local-mtp` is on PATH and run "
+    "`local-mtp 9b`; if the 125B `flash` model is resident, `local-mtp stop "
+    "flash` first; `local-mtp status` / `local-mtp logs 9b` show why it failed",
     "tts": "run `uv run python scripts/download_models.py` to fetch "
     "models/voxcpm2/8bit, or switch the Voice selector to `gemini`",
 }
@@ -453,7 +455,17 @@ class PipelineEngine:
             return
         self._llm_worker = LLMWorker(_TimedLLM(llm, self._on_llm_result))
         self._llm_worker.start()
-        self._set_step("llm", "ok", "Qwen3.5-4B mxfp4")
+        # The real client reports which endpoint it talks to and whether it had
+        # to start it; test doubles carry neither, so fall back to the defaults.
+        llm_label = getattr(llm, "label", LLMStage().model)
+        server_status = getattr(llm, "server_status", None)
+        with self._lock:
+            self._llm_stage = replace(self._llm_stage, model=llm_label)
+        self._set_step(
+            "llm",
+            "ok",
+            f"{llm_label} · {server_status}" if server_status else llm_label,
+        )
         self._publish_idle()
         if self._aborted():
             return
@@ -483,8 +495,9 @@ class PipelineEngine:
             f"{self.config.tts} · {cue_hits}/{len(CUE_PHRASES)} cues from cache",
         )
 
-        # Move everything allocated so far (the Qwen / VoxCPM / MotionBERT
-        # parameter trees, ONNX sessions, ...) into the GC's permanent
+        # Move everything allocated so far (the VoxCPM / MotionBERT parameter
+        # trees, ONNX sessions, ...; the Qwen coach lives in the local-mtp
+        # server process, not here) into the GC's permanent
         # generation. A full collection otherwise walks all of it and holds the
         # GIL ~70-110 ms — long enough to stall `_loop` between ONNX calls.
         # Streamlit's per-rerun collection is disabled separately (see

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +29,24 @@ def _path_check(rel: str, hint: str) -> tuple[bool, str]:
     return (ROOT / rel).exists(), hint
 
 
+def _llm_endpoint_check() -> tuple[bool, str]:
+    """The Thai coach is the machine-local `local-mtp` Qwen endpoint. Pass when
+    it already answers, or when `local-mtp` is available so the launcher /
+    engine can start it (`feedback.llm.ensure_server`)."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from feedback import llm
+
+    if llm.server_healthy():
+        return True, ""
+    if llm.find_local_mtp() is not None:
+        return True, ""
+    return (
+        False,
+        "install the local_mtp_agent checkout and put `local-mtp` on PATH "
+        "(or set WORKOUT_LOCAL_MTP), then `local-mtp 9b`",
+    )
+
+
 def preflight() -> list[tuple[str, bool, str]]:
     ok_pkgs, pkg_hint = _packages()
     rows = [("python packages", ok_pkgs, pkg_hint)]
@@ -40,15 +59,7 @@ def preflight() -> list[tuple[str, bool, str]]:
             ),
         )
     )
-    rows.append(
-        (
-            "llm weights",
-            *_path_check(
-                "models/qwen3_5_4b_mxfp4",
-                "run `uv run python scripts/download_models.py`",
-            ),
-        )
-    )
+    rows.append(("llm endpoint", *_llm_endpoint_check()))
     rows.append(
         (
             "tts weights",
@@ -97,7 +108,7 @@ def format_rows(rows) -> str:
     return "\n".join(lines)
 
 
-REQUIRED = {"python packages", "pose weights", "llm weights"}
+REQUIRED = {"python packages", "pose weights", "llm endpoint"}
 
 
 def main() -> int:

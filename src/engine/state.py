@@ -79,7 +79,7 @@ class ScoringStage:
 
 @dataclass(frozen=True)
 class LLMStage:
-    model: str = "Qwen3.5-4B mxfp4"
+    model: str = "Qwen3.5-9B · local-mtp :8001"
     submits: int = 0
     results: int = 0
     busy: bool = False

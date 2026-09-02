@@ -9,7 +9,9 @@ Real-time webcam-based form coach for macOS Apple Silicon. The entry point is a
 headless on a daemon thread inside `PipelineEngine` (`src/engine/engine.py`), and
 the dashboard is a read-only consumer that polls it. Per frame the pipeline runs
 2D pose → **2D-direct angle measurement** → rule-based form analysis, and
-produces Thai-language coaching feedback from an on-device VLM. The 3D lift
+produces Thai-language coaching feedback from the machine-local **`local-mtp`**
+Qwen3.5-9B endpoint (an OpenAI-compatible mtplx server on port 8001, served
+from the sibling `local_mtp_agent` checkout — no LLM weights live in this repo). The 3D lift
 (MotionBERT-Lite) is **off in the demo** (`EngineConfig.enable_3d=False`): it
 was visualization-only and unreliable for seated framing — see "2D-direct
 measurement" below — so step 3 of the dashboard now plots the 2D COCO-17
@@ -17,7 +19,7 @@ skeleton from step 2 instead (`webui/components/skeleton2d.py`). The
 `Pose3D` code path is kept behind `enable_3d=True` for experiments.
 
 There is one exercise mode: the guided neck-stretch routine. `PipelineEngine`
-loads pose + LLM + TTS once, then drives the routine with `RoutineFSM`
+loads pose + TTS once and connects to the LLM endpoint, then drives the routine with `RoutineFSM`
 (`src/routine.py`): SETUP (dashboard's ▶ Start button) → POSITIONING (3s
 clean-frame window doubles as calibration) → COUNTDOWN (3·2·1 + spoken side cue)
 → HOLD (fixed 25s wall-clock; form measured per frame via 2D-direct tilt +
@@ -36,8 +38,9 @@ dashboard cutover itself is specced in
 `docs/superpowers/specs/2026-08-23-streamlit-demo-dashboard-design.md` (impl
 plan: `docs/superpowers/plans/2026-08-23-streamlit-demo-dashboard.md`).
 
-Weights (Qwen, MotionBERT, RTMPose) are loaded once by `PipelineEngine` and
-reused across all sets and routine loops. Spec for the office-syndrome stretch
+Weights (RTMPose, VoxCPM, MotionBERT when enabled) are loaded once by
+`PipelineEngine` and reused across all sets and routine loops; the LLM is a
+separate process (`local-mtp 9b`) that stays up between launches. Spec for the office-syndrome stretch
 architecture: `docs/superpowers/specs/2026-05-22-office-syndrome-stretches-design.md`.
 
 ## Commands
@@ -46,9 +49,11 @@ This project uses `uv` (Python 3.12) — always invoke Python via `uv run`.
 
 ```bash
 uv sync --all-extras                          # install + dev deps
-uv run python scripts/download_models.py      # one-time, ~6 GB into ./models/
-uv run python main.py                         # launches Streamlit: dashboard at http://localhost:8501 — pick webcam/ip, ▶ Start, 4x25s alternating holds with spoken Thai cues → summary
-uv run streamlit run src/webui/app.py         # equivalent to `uv run python main.py`, without going through the launcher wrapper
+uv run python scripts/download_models.py      # one-time, ~3.5 GB into ./models/ (pose + MotionBERT + VoxCPM; the LLM is NOT downloaded — see local-mtp)
+uv run python main.py                         # runs `local-mtp start 9b` (idempotent) then launches Streamlit: dashboard at http://localhost:8501 — pick webcam/ip, ▶ Start, 4x25s alternating holds with spoken Thai cues → summary
+uv run streamlit run src/webui/app.py         # equivalent to `uv run python main.py` without the launcher; the engine still starts the LLM endpoint itself via `feedback.llm.ensure_server`
+local-mtp 9b                                  # start the Thai-coach LLM endpoint by hand (Qwen3.5-9B, http://127.0.0.1:8001/v1); `local-mtp status` / `local-mtp logs 9b` / `local-mtp stop 9b`
+WORKOUT_LLM_AUTOSTART=0 uv run python main.py # never spawn local-mtp (the endpoint must already be up); WORKOUT_LLM_URL / WORKOUT_LLM_MODEL / WORKOUT_LLM_MODEL_KEY override the endpoint
 WORKOUT_UI_ENGINE=fake uv run python main.py  # rehearse the dashboard with FakeEngine — no camera, no models
 uv run python -m camera --url http://<phone-ip>:8080/video --rotate 270  # standalone IP webcam preview (verify the phone stream first; a portrait phone needs --rotate 270)
 
@@ -59,10 +64,10 @@ uv run python scripts/design_voice.py --promote bright_female_coach_take2   # fr
 uv run python scripts/profile_pipeline.py     # headless per-stage timing harness (CPU%, ms/stage); flags: --onnx-threads, --pose-stride, --output
 uv run python scripts/demo_check.py           # end-to-end smoke check of the dashboard entry point (Task 16)
 
-uv run pytest                                 # run full test suite (380)
+uv run pytest                                 # run full test suite (409)
 uv run pytest tests/office_syndrome           # single section (pipeline / office_syndrome / engine / webui)
 uv run pytest tests/pipeline/test_angles.py   # single file
-uv run pytest -k "not smoke"                  # skip everything that loads heavy weights
+uv run pytest -k "not smoke"                  # skip everything that loads heavy weights or needs the local-mtp endpoint
 uv run ruff check                             # lint
 uv run ruff format                            # format
 ```
@@ -104,8 +109,9 @@ camera — for UI tests and rehearsal.
 
 ### Neck-stretch demo flow (current entry point)
 
-`PipelineEngine._load()` loads pose + LLM + TTS weights once (publishing a
-`LoadStep` per stage so the dashboard can show progress), then `_loop()` runs the
+`PipelineEngine._load()` loads pose + TTS weights once and connects to the
+`local-mtp` LLM endpoint (starting it if needed), publishing a `LoadStep` per
+stage so the dashboard can show progress, then `_loop()` runs the
 routine, driven by the pure `RoutineFSM` (`src/routine.py`): SETUP (dashboard's
 ▶ Start button) → POSITIONING (the 3s clean-frame window doubles as calibration)
 → COUNTDOWN (3·2·1 + side cue) → HOLD (fixed 25s wall-clock; form measured per
@@ -158,7 +164,8 @@ WebcamCapture (bg thread)
                                    (MotionBERT-Lite, MPS) → rig for the 3D panel
    → live (throttled ≥ 2.5s): LLMWorker.submit(LiveSnapshot, exercise=...)
    → on COMPLETE: rules_hold.score_hold(...) → LLMWorker.submit(HoldAnalysis, exercise=...)
-                  → ThaiCoachLLM.generate(payload, exercise=...) — dispatches on payload type
+                  → ThaiCoachLLM.generate(payload, exercise=...) — dispatches on payload type,
+                    POSTs /v1/chat/completions to the local-mtp endpoint (enable_thinking=false)
    → engine._publish(...) → EngineSnapshot (under lock) + EventLog.append(...)
                   → polled by st.fragment panels in src/webui/
 ```
@@ -191,13 +198,13 @@ Per-exercise data lives under `src/exercises/`. Each module declares `name`, `di
 
 ### LLM feedback
 
-`feedback/llm.py::ThaiCoachLLM` wraps Qwen3.5-4B (mxfp4) via `mlx-vlm`. First `generate()` call is slow (compilation) — `PipelineEngine._load()` calls `warmup()` before starting the LLM worker; preserve that order. `generate(payload, ..., exercise=None)` dispatches on payload type:
+`feedback/llm.py::ThaiCoachLLM` is an HTTP client for the machine-local **`local-mtp`** endpoint: `~/.local/bin/local-mtp` (from the sibling `local_mtp_agent` checkout) serves **Qwen3.5-9B** through mtplx as an OpenAI-compatible server at `http://127.0.0.1:8001/v1` (model id `qwen3.5-9b-mtplx-speed`). Nothing LLM-related is loaded in this process and no LLM weights live under `models/`. Constructing `ThaiCoachLLM()` calls `ensure_server()`: probe `GET /v1/models`; if it doesn't answer, run `local-mtp start 9b` (idempotent) and poll until it does (a cold 9B start takes ~5 s; timeout 180 s). `main.py` runs the same `local-mtp start 9b` before launching Streamlit so the load overlaps startup — the engine call is the guarantee, the launcher is the head start. **Every request sends `enable_thinking: false`** — the server runs Qwen with `--reasoning auto`, and a thinking turn spends the whole `max_tokens` budget on `reasoning_content` and returns an empty phrase (measured 160/160 reasoning tokens, `finish_reason=length`); with it off the live nudge is ~0.6 s, the set summary ~0.7 s. `<think>` blocks are still stripped defensively. Env overrides: `WORKOUT_LLM_URL`, `WORKOUT_LLM_MODEL`, `WORKOUT_LLM_MODEL_KEY` (e.g. `27b` on port 8000), `WORKOUT_LLM_AUTOSTART=0`, `WORKOUT_LOCAL_MTP` (path to the script). If the exclusive 125B `flash` model is resident, `local-mtp 9b` refuses to start and the LLM load step shows local-mtp's own message — `local-mtp stop flash` first. `PipelineEngine._load()` calls `warmup()` (one short request: proves connectivity, primes mtplx's prefix cache with the shared system prompt) before starting the LLM worker; preserve that order. `generate(payload, ..., exercise=None)` dispatches on payload type:
 - `HoldAnalysis` → hold system prompt + `build_hold_summary_prompt(payload, exercise)` — `exercise=` is **required**, else `ValueError`.
 - `LiveSnapshot` → hold system prompt + `build_live_prompt(payload, exercise)` — `exercise=` is **required**, else `ValueError`.
 
 `feedback/worker.py::LLMWorker` runs in a background thread with **drop-stale** semantics: `submit(payload, **kwargs)` replaces any pending submission that hasn't been processed yet. There is no queue. Kwargs (including `exercise=`) are stored alongside the payload and forwarded to `generate()`. If submissions arrive faster than the LLM, older ones are silently dropped — by design, since stale feedback is worse than no feedback.
 
-Hold-mode live cadence: `PipelineEngine._loop` throttles submissions to ≥ 2.5 s apart (`EngineConfig.live_submit_interval_s`; Qwen 4B mxfp4 on MPS produces a short Thai phrase in ~1–2 s, so faster submission is wasted work). Expect roughly one fresh nudge every 3–4 s during a 20 s hold.
+Hold-mode live cadence: `PipelineEngine._loop` throttles submissions to ≥ 2.5 s apart (`EngineConfig.live_submit_interval_s`; the 9B endpoint returns a short Thai phrase in ~0.6 s, so the cadence is now bounded by how often a fresh nudge is useful, not by the model). Expect roughly one fresh nudge every 3–4 s during a 20 s hold.
 
 ### Model artifacts
 
@@ -205,7 +212,7 @@ All models live under `./models/` (gitignored) and are downloaded by `scripts/do
 
 - `models/rtmlib_cache/` — YOLOX + RTMPose ONNX, all three rtmlib tiers cached (tiny/m/x detectors, s/m/x pose). `Pose2D` defaults to **`mode="balanced"` (YOLOX-m + RTMPose-m) + `accelerator="coreml"`** (Apple Neural Engine). Benchmarks (`docs/perf/2026-05-23-coreml-experiment.md`): balanced is 8.7 fps on CPU but 54 fps on CoreML, with noticeably better keypoint accuracy than lightweight — the upgrade is what makes the 2D-direct CVA / forward-head metrics reliable. CoreML uses `RequireStaticInputShapes=1` + `ModelFormat=MLProgram` so the dynamic-shape YOLOX NMS subgraph falls back to CPU (dodges the zero-detection crash). It also sets `ModelCacheDirectory=models/coreml_cache` (gitignored) + `SpecializationStrategy=FastPrediction` so the compiled `.mlmodelc` persists across launches instead of recompiling both models every start (Pose2D construction ~0.5 s cold → ~0.1 s warm). ORT never invalidates this cache — clear `models/coreml_cache/` if you swap a model file or change EP options. `Pose2D` also pins `intra_op_num_threads=2` (faster *and* ~80% less CPU than ORT's all-cores default on M-series).
 - `models/motionbert/checkpoint/pose3d/FT_MB_lite_MB_ft_h36m_global_lite/best_epoch.bin` — MotionBERT-Lite weights (HF: `walterzhu/MotionBERT`). Visualization-only (see "2D-direct measurement").
-- `models/qwen3_5_4b_mxfp4/` — Qwen3.5-4B mxfp4 mlx-vlm snapshot
+- **No LLM weights here.** The Thai coach is the `local-mtp` Qwen3.5-9B endpoint (`~/Dev/ai_project/local_mtp_agent/models/Qwen3.5-9B-MTPLX-Optimized-Speed`, owned by that checkout). `models/qwen3_5_4b_mxfp4/` was deleted when the app moved to the endpoint (2026-09-02) and `mlx-vlm` was dropped from the dependencies.
 - `models/voxcpm2/8bit/` — VoxCPM2 Thai TTS, 3.0 GB, downloaded by `scripts/download_models.py` (or standalone via `hf download mlx-community/VoxCPM2-8bit --local-dir models/voxcpm2/8bit`). `bf16` (5.0 GB) and `4bit` (2.3 GB) variants exist; 8-bit is the default.
 
 `vendor/motionbert/` is a checked-out copy of the upstream MotionBERT repo (gitignored as `vendor/`). `pose3d.py` does `sys.path.insert(0, MOTIONBERT_DIR)` and imports `lib.model.DSTformer` + `lib.utils.tools.get_config` from it. The config file at `vendor/motionbert/configs/pose3d/MB_ft_h36m_global_lite.yaml` is required at construction time. If `vendor/` is missing or wiped, `Pose3D` cannot be constructed — re-clone MotionBERT into `vendor/motionbert/`.
@@ -223,11 +230,11 @@ Four background threads, all daemonized:
 
 ## Testing notes
 
-- Tests are split into four sections (see `tests/README.md` for the full inventory), **380 total** (115 `tests/pipeline`, 101 `tests/office_syndrome`, 81 `tests/engine`, 83 `tests/webui`): `tests/pipeline/` (shared pose pipeline), `tests/office_syndrome/` (current launcher mode — neck-stretch exercises, hold scoring, `RoutineFSM` (`test_routine`), TTS (`test_tts`)), `tests/engine/` (`PipelineEngine` and everything it publishes — `EngineSnapshot`, `EventLog`, `MetricSeries`, the audio archive, the overlay/encode helpers, `FakeEngine`), `tests/webui/` (the Streamlit dashboard — entry point, nav, page shell, formatting, log-page filtering, the preflight check, the fragment-container freeze guard (`test_fragment_containers`), and every panel component — all driven against `FakeEngine`, never real weights). Run a single section with `uv run pytest tests/<section>`.
+- Tests are split into four sections (see `tests/README.md` for the full inventory), **409 total** (138 `tests/pipeline`, 101 `tests/office_syndrome`, 81 `tests/engine`, 89 `tests/webui`): `tests/pipeline/` (shared pose pipeline), `tests/office_syndrome/` (current launcher mode — neck-stretch exercises, hold scoring, `RoutineFSM` (`test_routine`), TTS (`test_tts`)), `tests/engine/` (`PipelineEngine` and everything it publishes — `EngineSnapshot`, `EventLog`, `MetricSeries`, the audio archive, the overlay/encode helpers, `FakeEngine`), `tests/webui/` (the Streamlit dashboard — entry point, nav, page shell, formatting, log-page filtering, the preflight check, the fragment-container freeze guard (`test_fragment_containers`), and every panel component — all driven against `FakeEngine`, never real weights). Run a single section with `uv run pytest tests/<section>`.
 - `tests/conftest.py` adds `src/` to `sys.path` (pytest config also does this — both are intentional, removing one breaks `python -m pytest` invocations). Note: Pyright/Pylance does NOT honor pytest's `pythonpath`, so it flags `Import "calibration"/"analysis.camera_view"/... could not be resolved` for the `src/` modules — a known false positive; pytest resolves them fine.
-- The `*_smoke.py` tests actually load the heavy models (RTMPose, MotionBERT, Qwen) and will be slow/fail without `scripts/download_models.py` having run. They use `pytest.mark.skipif` against `tests/fixtures/...` and `models/...` paths anchored from `__file__`, so they skip gracefully when assets are missing.
-- Pure-logic tests are fast and have no model dependency — prefer these when iterating on `analysis/` or `exercises/`. The pure-logic set: `test_angles` (incl. the 2D measurement cookbook), `test_angles_3d`, `test_camera_view`, `test_phases`, `test_hold_fsm`, `test_rules_hold`, `test_attention`, `test_types`, `test_exercises_base`, `test_exercises_registry`, `test_neck_stretch`, `test_calibration`, `test_prompt_th`, `test_worker`, `test_routine`, `test_tts`, plus everything under `tests/engine/` (`test_state`, `test_events`, `test_session`, `test_audio_archive`, `test_encode`, `test_overlay`, `test_timeline`, `test_fake`, `test_engine`) and `tests/webui/` (`test_entrypoint`, `test_nav`, `test_app_shell`, `test_format`, `test_logdata`, `test_video_panel`, `test_scoring_panel`, `test_skeleton2d`, `test_timeline_panel`, `test_timeline_transport`, `test_theme`, `test_audio_panel`, `test_preflight`, `test_fragment_containers`) — both directories are pure-logic, exercised against `FakeEngine`, no weights.
-- `test_llm_smoke.py` loads ~4 GB of weights; only run when actually touching `feedback/`. It covers `HoldAnalysis` generation.
+- The `*_smoke.py` tests actually load the heavy models (RTMPose, MotionBERT) and will be slow/fail without `scripts/download_models.py` having run. They use `pytest.mark.skipif` against `tests/fixtures/...` and `models/...` paths anchored from `__file__`, so they skip gracefully when assets are missing. `test_llm_smoke.py` is gated on the `local-mtp` endpoint answering instead (it never starts the server itself — `local-mtp 9b` first).
+- Pure-logic tests are fast and have no model dependency — prefer these when iterating on `analysis/` or `exercises/`. The pure-logic set: `test_angles` (incl. the 2D measurement cookbook), `test_angles_3d`, `test_camera_view`, `test_phases`, `test_hold_fsm`, `test_rules_hold`, `test_attention`, `test_types`, `test_exercises_base`, `test_exercises_registry`, `test_neck_stretch`, `test_calibration`, `test_prompt_th`, `test_worker`, `test_llm_client` (the endpoint client with an injected transport + fake `local-mtp`), `test_routine`, `test_tts`, plus everything under `tests/engine/` (`test_state`, `test_events`, `test_session`, `test_audio_archive`, `test_encode`, `test_overlay`, `test_timeline`, `test_fake`, `test_engine`) and `tests/webui/` (`test_entrypoint`, `test_nav`, `test_app_shell`, `test_format`, `test_logdata`, `test_video_panel`, `test_scoring_panel`, `test_skeleton2d`, `test_timeline_panel`, `test_timeline_transport`, `test_theme`, `test_audio_panel`, `test_preflight`, `test_fragment_containers`) — both directories are pure-logic, exercised against `FakeEngine`, no weights.
+- `test_llm_smoke.py` talks to the real `local-mtp` endpoint (skips when it is down); run it when touching `feedback/llm.py` or the prompts. It covers `HoldAnalysis` and `LiveSnapshot` generation.
 - `test_exercise_pipeline_smoke.py` runs the full 2D → 3D → measure → score_frame glue for `NeckStretchLeft` against a fixture image — gated on RTMPose weights + the fixture being present.
 
 ## Development workflow
@@ -240,7 +247,7 @@ Treat the pipeline as five separable stages and prefer iterating on each one in 
 2. **2D pose** (`pose2d`) — feed a still image, scatter the 17 keypoints with `matplotlib`, overlay the COCO skeleton from `engine.overlay.SKELETON`.
 3. **3D lift** (`pose3d`) — build a 27-frame window manually (or replay from a saved `.npy`), call `Pose3D.infer`, plot the result with `mpl_toolkits.mplot3d`.
 4. **Analysis** (`analysis.*`) — these are pure functions; feed synthetic `PoseFrame`s and inspect `HoldAnalysis` / FSM transitions step-by-step.
-5. **LLM** (`feedback.llm`) — call `ThaiCoachLLM.generate(payload, exercise=...)` directly with a hand-built `HoldAnalysis` or `LiveSnapshot`; useful for prompt tweaking without running the camera loop.
+5. **LLM** (`feedback.llm`) — call `ThaiCoachLLM.generate(payload, exercise=...)` directly with a hand-built `HoldAnalysis` or `LiveSnapshot`; useful for prompt tweaking without running the camera loop. It just needs `local-mtp 9b` running (the constructor starts it otherwise).
 
 Notebook conventions:
 
@@ -248,12 +255,12 @@ Notebook conventions:
 - Keep exploratory notebooks under `notebooks/` (gitignored if they balloon with model outputs); promote stable cells into `tests/` as pure-logic tests once the behavior is settled.
 - For attention/heatmap visualizations use `matplotlib.imshow` with `cmap="jet"` and alpha-blend over the frame.
 - For skeleton plots, draw bones with `SKELETON` from `engine/overlay.py` so the topology matches what the user sees in the panel (`webui/components/skeleton2d.py` does exactly this).
-- Heavy models survive across cells — don't re-instantiate `Pose2D` / `Pose3D` / `ThaiCoachLLM` unless you actually need to; reuse the existing object to keep MPS memory pressure down.
+- Heavy models survive across cells — don't re-instantiate `Pose2D` / `Pose3D` unless you actually need to; reuse the existing object to keep MPS memory pressure down. (`ThaiCoachLLM` is a cheap HTTP client; the model lives in the `local-mtp` server process.)
 
 ### Tools available beyond the standard set
 
 - **Python LSP** — use it to jump to definitions, find references, and rename symbols when navigating the codebase. Preferred over `grep` for symbol-level questions ("where is `coco17_to_h36m17` called from?", "what implements `on_rep_complete`?").
-- **context7 MCP plugin** — fetch current docs for `mlx-vlm`, `rtmlib`, `torch` (MPS specifics), `mediapipe`/`opencv-python`, `huggingface_hub`, FastAPI/Starlette, WebRTC libs, etc. Use whenever an API surface might have drifted from training data, especially before writing integration code against `mlx-vlm` or MotionBERT internals.
+- **context7 MCP plugin** — fetch current docs for `mlx-audio`, `rtmlib`, `torch` (MPS specifics), `mediapipe`/`opencv-python`, `huggingface_hub`, FastAPI/Starlette, WebRTC libs, etc. Use whenever an API surface might have drifted from training data, especially before writing integration code against `mlx-audio` or MotionBERT internals.
 
 ## Long-term direction: streaming server for mobile client
 

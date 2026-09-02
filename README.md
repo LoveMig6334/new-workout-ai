@@ -74,7 +74,7 @@ uv run ruff format                  # format
 | 2D pose | YOLOX-m + RTMPose-m (balanced; default) | rtmlib (ONNX) on **CoreML / Neural Engine** |
 | 3D lift (visualization only) | MotionBERT-Lite | PyTorch on MPS |
 | Form analysis | **2D-direct** joint angles + per-user calibration + camera-view gating + phase FSM | pure Python |
-| Thai feedback | Qwen3.5-4B (mxfp4) | mlx-vlm |
+| Thai feedback | Qwen3.5-9B via the machine-local `local-mtp` endpoint (mtplx, OpenAI-compatible, port 8001) | HTTP client (`feedback/llm.py`); no LLM weights in this repo |
 
 The 2D model defaults to the balanced tier on the Neural Engine (54 fps; far more accurate keypoints than the old lightweight+CPU path). CPU stays cool — ONNX threads are pinned to 2 and inference is throttled to ~15 Hz. See `docs/perf/2026-05-23-coreml-experiment.md`.
 
@@ -92,8 +92,8 @@ Shared pipeline:
 - [x] 3-second positioning + calibration window captures the user's neutral posture; targets scored as a delta from neutral.
 - [x] Spoken Thai cues at each transition (on-device VoxCPM2 by default, `GeminiTTS` optional, macOS `say -v Kanya` as the last-resort fallback).
 - [x] Each set is a fixed 25 s wall-clock hold; the engine accumulates in-target time and counts drift edges directly per frame (`score_frame` + `score_hold`), with a stability penalty on drift count. The timer does **not** pause when form drifts. (`HoldFSM`'s `IDLE / ENTERING / HOLDING / DRIFTED / COMPLETE` lifecycle, with pause-on-drift timing, is preserved infrastructure — not driven by this routine.)
-- [x] 100-pt score per set (50 duration / 30 precision / 20 stability) + Thai summary from the on-device VLM.
-- [x] Live Thai nudges during the hold (throttled to ~1 every 3–4 s by Qwen latency).
+- [x] 100-pt score per set (50 duration / 30 precision / 20 stability) + Thai summary from the local Qwen endpoint.
+- [x] Live Thai nudges during the hold (throttled to ≥ 2.5 s apart; the 9B endpoint answers in ~0.6 s).
 - [x] **2D-direct measurement** (nose+shoulders), robust to seated/desk-camera framing where the 3D lift is structurally invalid.
 - [x] **Camera-view gating** — exercise declares `valid_views`; an out-of-view frame simply isn't scored (no in-target time accrues) and the pose panel shows a "rotate to face the camera" badge, rather than pausing an FSM state.
 

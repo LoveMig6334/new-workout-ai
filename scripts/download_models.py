@@ -1,4 +1,9 @@
-"""Download all model artifacts into ./models/ at the project root."""
+"""Download all model artifacts into ./models/ at the project root.
+
+The Thai coaching LLM is NOT downloaded here: it is served by the machine-local
+`local-mtp` endpoint (Qwen3.5-9B via mtplx, port 8001) from its own checkout —
+see `src/feedback/llm.py`.
+"""
 
 import sys
 from pathlib import Path
@@ -9,7 +14,7 @@ MODELS_DIR = PROJECT_ROOT / "models"
 
 def download_rtmpose():
     """Pre-warm rtmlib's RTMPose-l download by instantiating it once."""
-    print("[1/4] Downloading RTMPose-l via rtmlib...")
+    print("[1/3] Downloading RTMPose-l via rtmlib...")
     import rtmlib.tools.file as _rtmlib_file
 
     hub = MODELS_DIR / "rtmlib_cache" / "hub"
@@ -21,7 +26,7 @@ def download_rtmpose():
 
 
 def download_motionbert():
-    print("[2/4] Downloading MotionBERT checkpoint...")
+    print("[2/3] Downloading MotionBERT checkpoint...")
     from huggingface_hub import hf_hub_download
 
     target_dir = MODELS_DIR / "motionbert"
@@ -34,21 +39,8 @@ def download_motionbert():
     print(f"       MotionBERT at {ckpt}")
 
 
-def download_qwen():
-    print("[3/4] Downloading Qwen3.5-4B (mxfp4 mlx-vlm)...")
-    from huggingface_hub import snapshot_download
-
-    target_dir = MODELS_DIR / "qwen3_5_4b_mxfp4"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    path = snapshot_download(
-        repo_id="RepublicOfKorokke/Qwen3.5-4B-mlx-vlm-mxfp4",
-        local_dir=str(target_dir),
-    )
-    print(f"       Qwen at {path}")
-
-
 def download_voxcpm():
-    print("[4/4] Downloading VoxCPM2 Thai TTS (8-bit MLX, ~3 GB)...")
+    print("[3/3] Downloading VoxCPM2 Thai TTS (8-bit MLX, ~3 GB)...")
     from huggingface_hub import snapshot_download
 
     target_dir = MODELS_DIR / "voxcpm2" / "8bit"
@@ -64,9 +56,8 @@ def main():
     MODELS_DIR.mkdir(exist_ok=True)
     download_rtmpose()
     download_motionbert()
-    download_qwen()
     download_voxcpm()
-    print("\nAll models downloaded.")
+    print("\nAll models downloaded. (LLM: served by `local-mtp 9b`, nothing to fetch.)")
 
 
 if __name__ == "__main__":
