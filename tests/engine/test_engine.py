@@ -3,7 +3,7 @@ import time
 
 import numpy as np
 
-from engine.engine import EngineConfig, EngineDeps, PipelineEngine
+from engine.engine import CUE_PHRASES, EngineConfig, EngineDeps, PipelineEngine
 from engine.events import EventKind
 from engine.session import SessionPaths
 from routine import RoutineConfig
@@ -122,6 +122,7 @@ def _wait_ready(engine, timeout=5.0):
 def _fast_config(tmp_path):
     return EngineConfig(
         runs_dir=tmp_path,
+        tts_cue_cache_dir=tmp_path / "cues",
         enable_3d=False,
         live_submit_interval_s=0.05,
         routine=RoutineConfig(
@@ -170,6 +171,22 @@ def test_engine_reaches_ready_and_reports_load_steps(tmp_path):
             "tts",
         ]
         assert all(s.status in ("ok", "skipped") for s in snap.loading)
+    finally:
+        engine.stop()
+
+
+def test_loaded_model_graph_is_frozen_out_of_gc(tmp_path):
+    # Once the weights are loaded the engine moves them into the GC's permanent
+    # generation so a full collection (Streamlit's, or an automatic gen-2 one)
+    # no longer walks ~8 GB of parameter trees while holding the GIL.
+    import gc
+
+    before = gc.get_freeze_count()
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        assert gc.get_freeze_count() > before
     finally:
         engine.stop()
 
@@ -500,3 +517,86 @@ def test_calibration_succeeds_with_enough_clean_frames(tmp_path):
         assert engine.snapshot().scoring.baseline_tilt_deg is not None
     finally:
         engine.stop()
+
+
+def test_pause_freezes_the_routine_clock_and_resume_continues(tmp_path):
+    """`pause()` must stop the FSM advancing (and hold scoring accumulating)
+    while camera/pose keep publishing; `resume()` picks up where it left off
+    so the routine still completes with its full event sequence."""
+    cfg = _fast_config(tmp_path)
+    engine = PipelineEngine(cfg, deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and engine.snapshot().routine.phase != "hold":
+            time.sleep(0.01)
+        assert engine.snapshot().routine.phase == "hold"
+
+        engine.pause()
+        time.sleep(0.05)
+        frozen = engine.snapshot()
+        assert frozen.routine.paused is True
+        seq_before = frozen.camera.frame_seq
+        time.sleep(cfg.routine.hold_s + 0.3)  # longer than the whole hold
+        snap = engine.snapshot()
+        assert snap.routine.phase == "hold", "phase advanced while paused"
+        assert abs(snap.routine.hold_elapsed_s - frozen.routine.hold_elapsed_s) < 0.05
+        assert snap.camera.frame_seq > seq_before, "camera stalled while paused"
+
+        engine.resume()
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and engine.snapshot().status != "finished":
+            time.sleep(0.02)
+        assert engine.snapshot().status == "finished"
+        assert engine.snapshot().routine.paused is False
+        kinds = [e.kind for e in engine.events_since(0)]
+        assert kinds.count(EventKind.SET_COMPLETE.value) == 2
+    finally:
+        engine.stop()
+
+
+def test_tts_load_step_reports_cue_cache_hits(tmp_path):
+    """First launch synthesizes every cue (0 hits); the next engine built with
+    the same cache dir loads them all from disk without touching the TTS."""
+    cfg = _fast_config(tmp_path)
+    first = PipelineEngine(cfg, deps=_deps())
+    first.start()
+    try:
+        _wait_ready(first)
+        tts_step = next(s for s in first.snapshot().loading if s.name == "tts")
+        assert "0/" in tts_step.detail and "cues from cache" in tts_step.detail
+    finally:
+        first.stop()
+
+    calls = []
+
+    class _CountingTTS(_FakeTTS):
+        # Same voice identity as `_FakeTTS` (the cache is keyed on `cache_id`,
+        # falling back to the class name) — only the call counting differs.
+        cache_id = "_FakeTTS"
+
+        def synthesize(self, text):
+            calls.append(text)
+            return super().synthesize(text)
+
+    second = PipelineEngine(cfg, deps=_deps(make_tts=lambda cfg: _CountingTTS()))
+    second.start()
+    try:
+        _wait_ready(second)
+        tts_step = next(s for s in second.snapshot().loading if s.name == "tts")
+        assert (
+            f"{len(CUE_PHRASES)}/{len(CUE_PHRASES)} cues from cache" in tts_step.detail
+        )
+        assert calls == []  # every cue came from the disk cache
+    finally:
+        second.stop()
+
+
+def test_config_rejects_a_bad_rotation():
+    import pytest
+
+    with pytest.raises(ValueError):
+        EngineConfig(source="ip", url="http://x:8080", rotate=45).validate()
+    assert EngineConfig(source="ip", url="http://x:8080", rotate=270).validate()

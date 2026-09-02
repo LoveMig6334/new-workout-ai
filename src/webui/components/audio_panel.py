@@ -1,4 +1,4 @@
-"""Component 5: the TTS voice, and the replayable clip archive.
+"""Step 5b: the TTS voice, and the replayable clip archive.
 
 Live audio plays on the laptop's speakers (TTSWorker -> afplay). Everything
 synthesized is also archived as MP3, and listed here so any clip can be replayed
@@ -42,23 +42,21 @@ def audio_panel(snapshot, audio_dir: Path | str) -> None:
     voice = snapshot.voice
     clips = list(voice.clips)
     status = "active" if voice.speaking else ("ok" if clips else "pending")
-    with stage_card("5 · Voice (TTS) + replay archive", status, f"{len(clips)} clips"):
+    with stage_card("Voice (TTS)", status, f"{len(clips)} clips"):
         st.caption(
-            f"engine: **{voice.engine}** · plays on the laptop speakers, archived "
-            f"as MP3 for replay"
+            f"engine: **{voice.engine}** · laptop speakers · archive on the Log page"
         )
         if voice.last_clip is not None:
             st.markdown(f"**Latest:** {clip_label(voice.last_clip)}")
             player(voice.last_clip, audio_dir)
         if not clips:
-            st.info("Cue clips are pre-synthesized at startup and appear here.")
+            st.caption("Cue clips are pre-synthesized at startup and appear here.")
 
 
 def audio_archive(clips, audio_dir: Path | str) -> None:
-    """The replay list. Home wraps this in its own 6 s fragment (slower than the
-    2 s feedback tick) so a dozen `st.audio` players are not rebuilt on every
-    coaching update. Reads `clips` fresh each call — never bind them as fragment
-    arguments, Streamlit replays a fragment with the args of its *first* call."""
+    """The replay list (Log page). Reads `clips` fresh each call — never bind
+    them as fragment arguments, Streamlit replays a fragment with the args of
+    its *first* call."""
     if not clips:
         return
     st.markdown("**Archive**")

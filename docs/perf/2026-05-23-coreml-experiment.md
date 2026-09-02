@@ -87,3 +87,37 @@ Key reads:
 `Pose2D(mode=..., accelerator="coreml")` is wired and tested (no zero-detection
 crash, simcc heatmap capture preserved). The CPU-side knobs from the A-workstream
 (`threads=2`, 15 Hz inference cadence) still apply as the fallback / CPU-op budget.
+
+## Addendum 2026-08-31: 8-stage breakdown, balanced, CPU vs CoreML
+
+Measured with `scripts/profile_pose2d_breakdown.py --accelerator {cpu,coreml}` (new flag). Figure: `figs/4_cpu_only_breakdown.png`.
+
+## python (cpu)
+
+- Frames: **200** (warmup 20) · wall **23.59s** · **8.5 fps**
+
+| stage | mean ms | p95 ms |
+|---|---:|---:|
+| yolox.preprocess | 0.258 | 0.308 |
+| yolox.run | 108.943 | 119.662 |
+| yolox.postprocess | 0.034 | 0.040 |
+| rtmpose.preprocess | 0.569 | 0.666 |
+| rtmpose.run | 8.047 | 9.892 |
+| rtmpose.postprocess | 0.076 | 0.095 |
+| angles | 0.018 | 0.022 |
+| frame_total | 117.946 | 130.027 |
+
+## python (coreml)
+
+- Frames: **600** (warmup 30) · wall **11.33s** · **53.0 fps**
+
+| stage | mean ms | p95 ms |
+|---|---:|---:|
+| yolox.preprocess | 0.241 | 0.260 |
+| yolox.run | 10.089 | 11.449 |
+| yolox.postprocess | 0.024 | 0.035 |
+| rtmpose.preprocess | 0.519 | 0.575 |
+| rtmpose.run | 7.932 | 11.015 |
+| rtmpose.postprocess | 0.057 | 0.077 |
+| angles | 0.015 | 0.019 |
+| frame_total | 18.878 | 22.035 |

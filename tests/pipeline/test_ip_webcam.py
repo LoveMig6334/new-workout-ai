@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import requests
 
-from camera import build_capture
+from camera import build_capture, rotate_frame
 from camera.__main__ import _parse_args
 from camera.ip_webcam import (
     IPWebcamCapture,
@@ -233,3 +233,49 @@ def test_preview_parse_args_requires_url():
 def test_preview_parse_args_accepts_url():
     args = _parse_args(["--url", "192.168.1.42:8080"])
     assert args.url == "192.168.1.42:8080"
+
+
+def test_rotate_frame_turns_a_landscape_frame_upright():
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[0, 0] = (1, 2, 3)  # top-left pixel
+    r90 = rotate_frame(frame, 90)
+    assert r90.shape == (1280, 720, 3)
+    assert tuple(r90[0, -1]) == (1, 2, 3)  # top-left -> top-right (clockwise)
+    assert rotate_frame(frame, 0) is frame
+    assert rotate_frame(frame, 180).shape == frame.shape
+    assert tuple(rotate_frame(frame, 180)[-1, -1]) == (1, 2, 3)
+    assert rotate_frame(frame, 270).shape == (1280, 720, 3)
+
+
+def test_rotate_frame_rejects_other_angles():
+
+    with pytest.raises(ValueError):
+        rotate_frame(np.zeros((2, 2, 3), np.uint8), 45)
+
+
+def test_ip_capture_applies_rotation_to_decoded_frames(monkeypatch):
+
+    _patch_get(
+        monkeypatch, lambda: _FakeResp([_wide_jpeg()] + [b""] * 200, pause_s=0.005)
+    )
+    cap = IPWebcamCapture("192.168.1.42:8080", rotate=90)
+    cap.start()
+    try:
+        result = cap.read_latest_with_ts(timeout=1.0)
+        assert result is not None
+        assert result[0].shape[:2] == (16, 8)  # 8x16 landscape -> 16x8 portrait
+    finally:
+        cap.stop()
+
+
+def _wide_jpeg():
+
+    ok, buf = cv2.imencode(".jpg", np.full((8, 16, 3), 90, np.uint8))
+    assert ok
+    return buf.tobytes()
+
+
+def test_build_capture_passes_rotate_to_the_ip_source():
+    cap = build_capture("ip", "192.168.1.42:8080", width=1280, height=720, rotate=90)
+    assert cap._rotate == 90

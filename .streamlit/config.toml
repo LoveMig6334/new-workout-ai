@@ -1,0 +1,12 @@
+# Dashboard runtime settings. `streamlit run` reads this from the project root
+# (which is where `main.py` / the documented commands run from).
+
+[runner]
+# Streamlit's default runs a full `gc.collect(2)` after EVERY script and
+# fragment run. The Home page has seven `run_every` fragments (~9 reruns/s),
+# and with ~8 GB of model objects (Qwen / VoxCPM / MotionBERT parameter trees)
+# live in the process each collection holds the GIL for ~70-110 ms. That
+# stalled `PipelineEngine._loop` (same process, needs the GIL between ONNX
+# calls) from 29 -> 12 fps and doubled RTMPose wall time. Measured in
+# docs/perf/2026-08-30-streamlit-gc-stall.md.
+postScriptGC = false

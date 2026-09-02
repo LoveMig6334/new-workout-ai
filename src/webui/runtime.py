@@ -14,6 +14,7 @@ import streamlit as st
 
 from engine.engine import EngineConfig, PipelineEngine
 from webui.format import fmt_clock, status_pill
+from webui.nav import SETTINGS_DEFAULTS
 
 ENGINE_ENV = "WORKOUT_UI_ENGINE"
 RUNS_DIR_ENV = "WORKOUT_RUNS_DIR"
@@ -40,6 +41,11 @@ def _config_from_state() -> EngineConfig:
     return EngineConfig(
         source=st.session_state["source"],
         url=st.session_state["ip_url"] or None,
+        rotate=(
+            int(st.session_state["ip_rotate"])
+            if st.session_state["source"] == "ip"
+            else 0
+        ),
         tts=st.session_state["tts"],
         exercise_key=st.session_state["exercise_key"],
         enable_3d=st.session_state["enable_3d"],
@@ -83,14 +89,21 @@ def init_state() -> None:
     st.session_state.setdefault("nav_collapsed", False)
     st.session_state.setdefault("source", "webcam")
     st.session_state.setdefault("ip_url", "")
+    # A phone held upright streams its landscape sensor frame, so the person
+    # arrives sideways. 270° (= 90° counter-clockwise) is what the IP Webcam
+    # app's default portrait orientation needs — 90° came out upside-down on
+    # the demo phone. Adjust in the bar if a different phone disagrees.
+    st.session_state.setdefault("ip_rotate", 270)
     st.session_state.setdefault("tts", "voxcpm")
     st.session_state.setdefault("exercise_key", "neck_stretch")
-    st.session_state.setdefault("enable_3d", True)
+    st.session_state.setdefault("enable_3d", False)  # MotionBERT is out of the demo
     st.session_state.setdefault("engine", None)
     st.session_state.setdefault("last_status", "idle")
     st.session_state.setdefault("log_seq", 0)
     st.session_state.setdefault("log_events", [])
     st.session_state.setdefault("log_engine", None)
+    for key, value in SETTINGS_DEFAULTS.items():
+        st.session_state.setdefault(key, value)
 
 
 def current_engine():
@@ -110,35 +123,47 @@ def release_engine() -> None:
 
 
 def render_control_bar():
-    """Draw the top bar and return the live engine (None until it is built)."""
-    cols = st.columns([1.1, 1.6, 1.6, 1.0, 1.0, 2.2])
+    """Draw the top bar — Start/Stop · camera | ip | Exercise | Voice model ·
+    Status — and return the live engine (None until it is built)."""
+    cols = st.columns(
+        [0.85, 0.75, 1.0, 1.45, 0.8, 1.45, 1.0, 1.9], vertical_alignment="bottom"
+    )
 
-    with cols[0]:
+    with cols[2]:
         st.selectbox(
             "Camera",
             options=["webcam", "ip"],
             key="source",
             help="webcam = this laptop; ip = phone running the IP Webcam app",
         )
-    with cols[1]:
+    with cols[3]:
         st.text_input(
             "IP Webcam URL",
             key="ip_url",
             placeholder="http://192.168.1.42:8080/video",
             disabled=st.session_state["source"] != "ip",
         )
-    with cols[2]:
+    with cols[4]:
+        st.selectbox(
+            "Rotate",
+            options=[0, 90, 180, 270],
+            key="ip_rotate",
+            format_func=lambda d: f"{d}°",
+            disabled=st.session_state["source"] != "ip",
+            help="Clockwise rotation of the phone stream (portrait phone → usually 270°)",
+        )
+    with cols[5]:
         labels = {k: label for k, label, _ in EXERCISE_CHOICES}
+        disabled = [label for _, label, enabled in EXERCISE_CHOICES if not enabled]
         st.selectbox(
             "Exercise",
             options=[k for k, _, enabled in EXERCISE_CHOICES if enabled],
             format_func=lambda k: labels[k],
             key="exercise_key",
+            help="Coming soon: " + ", ".join(d.split(" (")[0] for d in disabled),
         )
-        disabled = [label for _, label, enabled in EXERCISE_CHOICES if not enabled]
-        st.caption("Coming soon: " + ", ".join(d.split(" (")[0] for d in disabled))
-    with cols[3]:
-        st.selectbox("Voice", options=["voxcpm", "gemini"], key="tts")
+    with cols[6]:
+        st.selectbox("Voice model", options=["voxcpm", "gemini"], key="tts")
 
     engine = current_engine()
     snap = engine.snapshot() if engine is not None else None
@@ -147,8 +172,7 @@ def render_control_bar():
     # running or finished so `begin_routine()` can never fire twice.
     start_disabled = snap is not None and snap.status != "ready"
 
-    with cols[4]:
-        st.write("")
+    with cols[0]:
         if st.button(
             "▶ Start",
             key="ctl_start",
@@ -175,12 +199,12 @@ def render_control_bar():
                     st.rerun()
                 elif snap.status == "loading":
                     st.info("Loading models — Start re-enables when Ready.")
-        st.write("")
+    with cols[1]:
         if st.button("■ Stop", key="ctl_stop", width="stretch"):
             release_engine()
             engine = None
 
-    with cols[5]:
+    with cols[7]:
         render_status()
 
     return engine
@@ -200,10 +224,10 @@ def render_status() -> None:
     emoji, label = status_pill(status)
     elapsed = fmt_clock(snap.elapsed_s if snap else 0.0)
     fps = snap.camera.fps if snap else 0.0
-    st.markdown(f"### {emoji} {label}")
-    st.caption(
-        f"elapsed {elapsed} · {fps:.0f} fps · session "
-        f"{engine.session().session_id if engine else '—'}"
+    st.markdown(
+        f"**Status** {emoji} {label} · `{elapsed}` · {fps:.0f} fps · "
+        f"<small>{engine.session().session_id if engine else '—'}</small>",
+        unsafe_allow_html=True,
     )
 
     if snap is not None and snap.status == "loading":

@@ -25,12 +25,19 @@ def _parse_args(argv=None) -> argparse.Namespace:
         required=True,
         help="IP Webcam URL, e.g. http://192.168.1.42:8080/video or 192.168.1.42:8080",
     )
+    p.add_argument(
+        "--rotate",
+        type=int,
+        default=0,
+        choices=(0, 90, 180, 270),
+        help="rotate frames clockwise (a phone in portrait usually needs 270)",
+    )
     return p.parse_args(argv)
 
 
 def main(argv=None) -> int:
     args = _parse_args(argv)
-    cap = IPWebcamCapture(args.url)
+    cap = IPWebcamCapture(args.url, rotate=args.rotate)
     print(f"[camera] connecting to {cap._url} ...")
     try:
         cap.start()

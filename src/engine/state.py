@@ -110,6 +110,7 @@ class RoutineStage:
     hold_remaining_s: float = 0.0
     t0: Optional[float] = None  # monotonic ts of the first countdown
     summary_text: str = ""
+    paused: bool = False  # routine clock frozen by engine.pause()
 
 
 # eq=False for the same reason as PoseStage (it embeds one).

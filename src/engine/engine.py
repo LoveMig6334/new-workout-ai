@@ -11,6 +11,7 @@ test with no weights on disk.
 
 from __future__ import annotations
 
+import gc
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -76,7 +77,7 @@ _REQUIRED_KPS = (NOSE, L_SHOULDER, R_SHOULDER, L_HIP, R_HIP)
 _KP_FLOOR = 0.3
 _LIFT_INTERVAL_S = 1.0 / 6.0
 _FRAME_PERIOD_S = 1.0 / 30.0
-_JPEG_INTERVAL_S = 1.0 / 12.0  # UI polls video at ~8 Hz; encoding faster is waste
+_JPEG_INTERVAL_S = 1.0 / 30.0  # the camera panel polls at 30 Hz
 
 # Fixed Thai cue phrases, pre-synthesized at startup so they play instantly.
 CUE_PHRASES = {
@@ -116,6 +117,7 @@ _STARTUP_HINTS = {
 class EngineConfig:
     source: str = "webcam"
     url: Optional[str] = None
+    rotate: int = 0  # clockwise degrees applied to ip-webcam frames (0/90/180/270)
     width: int = 1280
     height: int = 720
     tts: str = "voxcpm"
@@ -123,16 +125,23 @@ class EngineConfig:
     exercise_key: str = "neck_stretch"
     routine: RoutineConfig = field(default_factory=RoutineConfig)
     runs_dir: Path = Path("runs")
-    enable_3d: bool = True
+    # MotionBERT lift is off for the demo: it was visualization-only and
+    # unreliable for seated framing; step 3 now plots the 2D COCO-17 skeleton.
+    enable_3d: bool = False
     jpeg_max_width: int = 960
     jpeg_quality: int = 72
     live_submit_interval_s: float = 2.5
+    # Fixed cue clips persist here across launches (see TTSWorker.precache);
+    # None disables the cache and re-synthesizes every cue on each start.
+    tts_cue_cache_dir: Optional[Path] = Path("models/tts_cue_cache")
 
     def validate(self) -> "EngineConfig":
         if self.source == "ip" and not self.url:
             raise ValueError(
                 "source 'ip' requires a url (e.g. http://192.168.1.42:8080/video)"
             )
+        if self.rotate not in (0, 90, 180, 270):
+            raise ValueError(f"rotate must be 0, 90, 180 or 270, got {self.rotate}")
         if self.exercise_key not in SUPPORTED_EXERCISES:
             raise ValueError(
                 f"exercise '{self.exercise_key}' is not implemented yet; "
@@ -160,7 +169,9 @@ def default_deps() -> EngineDeps:
     def _capture(cfg: EngineConfig):
         from camera import build_capture
 
-        return build_capture(cfg.source, cfg.url, width=cfg.width, height=cfg.height)
+        return build_capture(
+            cfg.source, cfg.url, width=cfg.width, height=cfg.height, rotate=cfg.rotate
+        )
 
     def _pose2d():
         from pose2d import Pose2D
@@ -254,6 +265,7 @@ class PipelineEngine:
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self._start_requested = False
+        self._paused = False
         self._stopped = False
 
         # Pipeline objects, populated by _load().
@@ -292,6 +304,21 @@ class PipelineEngine:
 
     def begin_routine(self) -> None:
         self._start_requested = True
+
+    def pause(self) -> None:
+        """Freeze the routine clock. Camera, pose and the 3D rig keep
+        streaming so the panels stay live; the FSM, hold scoring, live LLM
+        nudges and TTS cues all stop advancing until `resume()`. Event
+        timestamps stay wall-clock, so a marker logged after a pause lands
+        later on the timeline strip by the paused duration."""
+        self._paused = True
+
+    def resume(self) -> None:
+        self._paused = False
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
 
     def stop(self) -> None:
         """Idempotent. Blocks until the pipeline thread has fully unwound —
@@ -411,7 +438,7 @@ class PipelineEngine:
             else:
                 self._set_step("pose3d", "ok", "MotionBERT-Lite (visualization only)")
         else:
-            self._set_step("pose3d", "skipped", "disabled")
+            self._set_step("pose3d", "skipped", "2D-only demo")
         self._publish_idle()
         if self._aborted():
             return
@@ -440,15 +467,32 @@ class PipelineEngine:
                 player=self._deps.audio_player,
                 on_play=self._on_play,
             )
-            tts_worker.precache(CUE_PHRASES)
-            return tts_worker
+            hits = tts_worker.precache(
+                CUE_PHRASES, cache_dir=self.config.tts_cue_cache_dir
+            )
+            return tts_worker, hits
 
-        tts_worker = self._stage("tts", _make_tts_worker)
+        tts_worker, cue_hits = self._stage("tts", _make_tts_worker)
         if self._aborted():
             return
         self._tts_worker = tts_worker
         self._tts_worker.start()
-        self._set_step("tts", "ok", self.config.tts)
+        self._set_step(
+            "tts",
+            "ok",
+            f"{self.config.tts} · {cue_hits}/{len(CUE_PHRASES)} cues from cache",
+        )
+
+        # Move everything allocated so far (the Qwen / VoxCPM / MotionBERT
+        # parameter trees, ONNX sessions, ...) into the GC's permanent
+        # generation. A full collection otherwise walks all of it and holds the
+        # GIL ~70-110 ms — long enough to stall `_loop` between ONNX calls.
+        # Streamlit's per-rerun collection is disabled separately (see
+        # `main.py`); this keeps the *automatic* gen-2 collections that any
+        # thread can trigger cheap too. Weights live for the whole process, so
+        # nothing collectable is lost. docs/perf/2026-08-30-streamlit-gc-stall.md
+        gc.collect()
+        gc.freeze()
 
         self._status = "ready"
         self._events.append(EventKind.MODEL_LOADED, STAGE_SYSTEM, "all models ready")
@@ -566,6 +610,8 @@ class PipelineEngine:
         pre_summary_text = ""
         summary_text = ""
         t0: Optional[float] = None
+        paused_total = 0.0  # wall-clock seconds spent paused so far
+        pause_started: Optional[float] = None
 
         while self._running:
             read = self._cap.read_latest_with_ts(timeout=2.0)
@@ -615,6 +661,21 @@ class PipelineEngine:
                 )
                 last_jpeg_ts = now
 
+            # Routine clock: wall-clock minus time spent paused. Everything
+            # that belongs to the routine (FSM, hold accumulation, live LLM
+            # cadence, metrics, `elapsed_s`) runs on `rnow`; camera / lift /
+            # JPEG cadence above stays on the real `now`.
+            paused = self._paused
+            if paused:
+                if pause_started is None:
+                    pause_started = now
+                rnow = pause_started - paused_total
+            else:
+                if pause_started is not None:
+                    paused_total += now - pause_started
+                    pause_started = None
+                rnow = now - paused_total
+
             side = fsm.current_side
             view_ok = view in self._exercises["left"].target.valid_views
             in_target = False
@@ -622,7 +683,7 @@ class PipelineEngine:
             measured_deg = float("nan")
             if fsm.phase is RoutinePhase.HOLD and side is not None and view_ok:
                 ex = self._exercises[side]
-                pf = PoseFrame(now, kps, scores, frame.shape[:2])
+                pf = PoseFrame(rnow, kps, scores, frame.shape[:2])
                 measured = ex.measure(pf, baseline=baseline)
                 measured_deg = float(measured.get("head_lateral_tilt", float("nan")))
                 in_target, violations = score_frame(ex.target, measured)
@@ -632,16 +693,16 @@ class PipelineEngine:
 
             if self._start_requested:
                 self._start_requested = False
-                fsm.start(now)
+                fsm.start(rnow)
                 self._status = "running"
-                self._events.set_origin(now)
+                self._events.set_origin(rnow)
                 self._events.append(
                     EventKind.SESSION_START, STAGE_ROUTINE, "routine started"
                 )
 
-            for ev in fsm.update(now, pose_ready, in_target):
+            for ev in [] if paused else fsm.update(rnow, pose_ready, in_target):
                 if ev.kind == EV_POSITION_OK:
-                    t0 = now
+                    t0 = rnow
                     self._events.append(
                         EventKind.POSITION_OK, STAGE_ROUTINE, "ตำแหน่งพร้อม"
                     )
@@ -656,7 +717,7 @@ class PipelineEngine:
                             data={"samples": baseline.sample_count},
                         )
                     except CalibrationError as exc:
-                        baseline = BaselinePose(0.0, 0.0, 0.0, 0, now)
+                        baseline = BaselinePose(0.0, 0.0, 0.0, 0, rnow)
                         self._events.append(
                             EventKind.CALIBRATION_FAILED, STAGE_SCORING, str(exc)
                         )
@@ -673,7 +734,7 @@ class PipelineEngine:
                         f"set {fsm.set_index + 1} · {ev.value}",
                         data={"side": ev.value, "set_index": fsm.set_index},
                     )
-                    last_frame_ts = now
+                    last_frame_ts = rnow
                     cur = {
                         "in_target_ms": 0,
                         "drift_count": 0,
@@ -692,7 +753,7 @@ class PipelineEngine:
                         {
                             "in_target_ms": cur["in_target_ms"],
                             "drift_count": cur["drift_count"],
-                            "completed_ts": now,
+                            "completed_ts": rnow,
                         },
                         ex.target,
                         cur["max_sev"],
@@ -725,15 +786,15 @@ class PipelineEngine:
                     )
                     agg = _aggregate(set_analyses, self._exercises["left"].name)
                     self._submit_llm(agg, self._exercises["left"], "summary")
-                    summary_submit_ts = now
+                    summary_submit_ts = rnow
                     spoke_summary = False
                     pre_summary_text = self._llm_worker.latest() or ""
                     summary_text = ""
 
             live_score = 0
             live_components: dict = {}
-            if fsm.phase is RoutinePhase.HOLD and cur is not None:
-                dt = now - last_frame_ts
+            if fsm.phase is RoutinePhase.HOLD and cur is not None and not paused:
+                dt = rnow - last_frame_ts
                 if in_target:
                     cur["in_target_ms"] += int(dt * 1000)
                 if cur["was_in_target"] and not in_target:
@@ -756,7 +817,7 @@ class PipelineEngine:
                     {
                         "in_target_ms": cur["in_target_ms"],
                         "drift_count": cur["drift_count"],
-                        "completed_ts": now,
+                        "completed_ts": rnow,
                     },
                     ex.target,
                     cur["max_sev"],
@@ -764,7 +825,7 @@ class PipelineEngine:
                 live_score, live_components = partial.score, partial.components
                 if t0 is not None:
                     self._metrics.append(
-                        now - t0,
+                        rnow - t0,
                         measured_deg,
                         ex.target.joints[0].target_deg,
                         ex.target.joints[0].tolerance_deg,
@@ -776,7 +837,7 @@ class PipelineEngine:
                 if (
                     view_ok
                     and side is not None
-                    and now - last_live_submit >= cfg.live_submit_interval_s
+                    and rnow - last_live_submit >= cfg.live_submit_interval_s
                 ):
                     snap = LiveSnapshot(
                         exercise_name=ex.name,
@@ -785,7 +846,7 @@ class PipelineEngine:
                         current_violations=violations,
                     )
                     self._submit_llm(snap, ex, "live")
-                    last_live_submit = now
+                    last_live_submit = rnow
 
                 txt = self._llm_worker.latest()
                 if txt and txt != last_spoken and not txt.startswith("[LLM error"):
@@ -794,13 +855,13 @@ class PipelineEngine:
 
                 if not view_ok:
                     if view_bad_since is None:
-                        view_bad_since = now
+                        view_bad_since = rnow
                         self._events.append(
                             EventKind.VIEW_INVALID, STAGE_POSE, f"view={view.value}"
                         )
-                    elif now - view_bad_since > 3.0 and now - view_nudge_ts > 5.0:
+                    elif rnow - view_bad_since > 3.0 and rnow - view_nudge_ts > 5.0:
                         self._tts_worker.play_cue("face_camera")
-                        view_nudge_ts = now
+                        view_nudge_ts = rnow
                 else:
                     if view_bad_since is not None:
                         self._events.append(EventKind.VIEW_OK, STAGE_POSE, "framing ok")
@@ -809,7 +870,7 @@ class PipelineEngine:
             if (
                 fsm.phase is RoutinePhase.SUMMARY
                 and not spoke_summary
-                and now - summary_submit_ts > 1.0
+                and rnow - summary_submit_ts > 1.0
             ):
                 t = self._llm_worker.latest()
                 if t and t != pre_summary_text and not t.startswith("[LLM error"):
@@ -817,12 +878,12 @@ class PipelineEngine:
                     self._tts_worker.submit_feedback(t)  # TTS_SPEAK fires in _on_play
                     spoke_summary = True
 
-            last_frame_ts = now
+            last_frame_ts = rnow
 
             self._publish(
                 fsm=fsm,
                 t0=t0,
-                now=now,
+                now=rnow,
                 frame=frame,
                 frame_seq=frame_seq,
                 fps=len(frame_times),
@@ -845,6 +906,7 @@ class PipelineEngine:
                 live_components=live_components,
                 set_analyses=set_analyses,
                 summary_text=summary_text,
+                paused=paused,
             )
 
             if fsm.phase is RoutinePhase.DONE:
@@ -1003,6 +1065,7 @@ class PipelineEngine:
                     hold_remaining_s=fsm.hold_remaining_s,
                     t0=t0,
                     summary_text=kw["summary_text"],
+                    paused=kw.get("paused", False),
                 ),
                 last_event_seq=self._events.last_seq(),
                 seq=self._snap_seq,

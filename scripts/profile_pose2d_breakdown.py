@@ -44,6 +44,7 @@ def main() -> None:
     ap.add_argument("--frames", type=int, default=600)
     ap.add_argument("--warmup", type=int, default=30)
     ap.add_argument("--output", type=str, default=None)
+    ap.add_argument("--accelerator", choices=["cpu", "coreml"], default="coreml")
     args = ap.parse_args()
 
     meta = json.loads(META.read_text())
@@ -54,7 +55,7 @@ def main() -> None:
     from pose2d import Pose2D
     from pose3d import coco17_to_h36m17
 
-    pose = Pose2D(mode="balanced", accelerator="coreml")
+    pose = Pose2D(mode="balanced", accelerator=args.accelerator)
     det = pose._body.det_model
     posem = pose._body.pose_model
 
@@ -115,11 +116,11 @@ def main() -> None:
     wall = time.time() - wall0
     fps = args.frames / wall
 
-    print("\n=== Python Pose2D breakdown (balanced + CoreML) ===")
+    print(f"\n=== Python Pose2D breakdown (balanced + {args.accelerator}) ===")
     print(f"{'stage':<22} {'mean ms':>9} {'p95 ms':>9}")
     print("-" * 44)
     md = [
-        "## python (CoreML)\n",
+        f"## python ({args.accelerator})\n",
         f"- Frames: **{args.frames}** (warmup {args.warmup}) · wall **{wall:.2f}s** · **{fps:.1f} fps**\n",
         "| stage | mean ms | p95 ms |\n|---|---:|---:|",
     ]

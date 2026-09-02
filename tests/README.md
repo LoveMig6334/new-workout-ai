@@ -2,7 +2,7 @@
 
 Four sections, each runnable on its own with `uv run pytest tests/<section>`.
 
-## `tests/pipeline/` — shared pose pipeline (111 tests)
+## `tests/pipeline/` — shared pose pipeline (115 tests)
 
 The stages every exercise mode runs through. Owns:
 
@@ -19,7 +19,7 @@ The stages every exercise mode runs through. Owns:
 | `test_worker.py` | `feedback/worker.py` (`LLMWorker`, drop-stale + kwargs forwarding) |
 | `test_llm_smoke.py` | `feedback/llm.py` (gated on Qwen weights — covers `HoldAnalysis` payloads) |
 
-## `tests/office_syndrome/` — timed-hold stretches mode (98 tests)
+## `tests/office_syndrome/` — timed-hold stretches mode (101 tests)
 
 The active launcher mode. Owns the plug-in exercise architecture, per-user calibration, and the first registered exercise.
 
@@ -34,7 +34,7 @@ The active launcher mode. Owns the plug-in exercise architecture, per-user calib
 | `test_prompt_th.py` | `feedback/prompt_th.py` hold builders (`build_live_prompt`, `build_hold_summary_prompt`) |
 | `test_exercise_pipeline_smoke.py` | End-to-end: image → Pose2D → Pose3D → `NeckStretchLeft.measure` → `score_frame` (gated on RTMPose weights + `tests/fixtures/neck_stretch_left.jpg`) |
 
-## `tests/engine/` — headless pipeline engine (75 tests)
+## `tests/engine/` — headless pipeline engine (81 tests)
 
 `PipelineEngine` (`src/engine/engine.py`) is `src/app.py`'s old loop with every
 OpenCV GUI call removed and every piece of state published instead of drawn —
@@ -54,7 +54,7 @@ deps, so no weights are needed anywhere in this section.
 | `test_fake.py` | `engine/fake.py` (`FakeEngine`: same `PipelineEngine` surface, no weights, for UI rehearsal/tests) |
 | `test_engine.py` | `engine/engine.py` (`PipelineEngine` end-to-end against fake deps: load steps, routine loop, events, snapshots) |
 
-## `tests/webui/` — Streamlit dashboard (66 tests)
+## `tests/webui/` — Streamlit dashboard (83 tests)
 
 The consumer side: `main.py` launches `src/webui/app.py`, which polls a
 `PipelineEngine` (or `FakeEngine`, via `WORKOUT_UI_ENGINE=fake`) through
@@ -65,13 +65,15 @@ weights or a real camera.
 |---|---|
 | `test_entrypoint.py` | `main.py` (`build_command` / `main` — the `streamlit run` launcher) |
 | `test_nav.py` | `webui/nav.py` (page rail, Minimize CSS) |
-| `test_app_shell.py` | `webui/app.py` (page renders without exceptions, default page, sidebar buttons) |
+| `test_theme.py` | `webui/theme.py` (single-screen CSS: image cap, hidden header / auto-nav) |
+| `test_app_shell.py` | `webui/app.py` (page renders without exceptions, KlaiSen branding, default page, sidebar buttons, ⚙ Setting sliders, the 5-step grid, timeline ▶ Play / ⏸ Pause) |
 | `test_format.py` | `webui/format.py` (`fmt_clock`, `fmt_ms`, `status_pill`) |
 | `test_logdata.py` | `webui/logdata.py` (event-row shaping, stage/kind filters for the Log page) |
 | `test_video_panel.py` | `webui/components/video.py` (camera/pose caption strings) |
 | `test_scoring_panel.py` | `webui/components/scoring.py` (scoring gauge figure) |
-| `test_rig3d.py` | `webui/components/rig3d.py` (3D rig plot, confidence-gated bones) |
+| `test_skeleton2d.py` | `webui/components/skeleton2d.py` (2D COCO-17 skeleton plot: bones, shoulder/tilt reference, confidence gating, selfie mirroring) |
 | `test_timeline_panel.py` | `webui/components/timeline.py` (routine timeline figure + live event markers) |
+| `test_timeline_transport.py` | `webui/components/timeline.py` (▶ Play / ⏸ Pause label + `on_play_pause` → `begin_routine` / `pause` / `resume`) |
 | `test_audio_panel.py` | `webui/components/audio_panel.py` (voice clip label formatting) |
 | `test_preflight.py` | `scripts/demo_check.py` (`preflight` rows, `format_rows` pass/fail rendering) |
 | `test_fragment_containers.py` | every `run_every` fragment is the only child of a main-owned container (regression guard for the dashboard freeze) |

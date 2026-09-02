@@ -1,4 +1,4 @@
-from webui.components.scoring import score_rows, tilt_gauge
+from webui.components.scoring import budget_line, score_rows, tilt_gauge
 
 
 def test_gauge_places_the_needle_at_the_measured_angle():
@@ -38,3 +38,8 @@ def test_score_rows_default_missing_components_to_zero():
         ("ความแม่นยำ", 0, 30),
         ("ความนิ่ง", 0, 20),
     ]
+
+
+def test_budget_line_joins_the_three_components_on_one_line():
+    line = budget_line({"duration": 42, "precision": 24, "stability": 18})
+    assert line == "ระยะเวลา 42/50 · ความแม่นยำ 24/30 · ความนิ่ง 18/20"

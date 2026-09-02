@@ -56,6 +56,25 @@ def _normalize_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
+_ROTATIONS = {
+    0: None,
+    90: cv2.ROTATE_90_CLOCKWISE,
+    180: cv2.ROTATE_180,
+    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+}
+
+
+def rotate_frame(frame: np.ndarray, degrees: int) -> np.ndarray:
+    """Rotate `frame` clockwise by 0 / 90 / 180 / 270 degrees. A phone held in
+    portrait streams its landscape sensor frame unrotated, so the person arrives
+    lying on their side; 90 puts them upright. Applied *before* letterboxing so
+    the rotated (now portrait) frame is pillarboxed into the pipeline's size."""
+    if degrees not in _ROTATIONS:
+        raise ValueError(f"rotate must be one of {sorted(_ROTATIONS)}, got {degrees}")
+    code = _ROTATIONS[degrees]
+    return frame if code is None else cv2.rotate(frame, code)
+
+
 def _letterbox(frame: np.ndarray, width: int, height: int) -> np.ndarray:
     """Resize `frame` to exactly (height, width) preserving aspect ratio, padding
     the remainder with black bars.
@@ -99,8 +118,11 @@ class IPWebcamCapture:
         read_timeout: float = 5.0,
         chunk_size: int = 4096,
         reconnect_backoff_s: float = 0.5,
+        rotate: int = 0,
     ):
         self._url = _normalize_url(url)
+        rotate_frame(np.zeros((1, 1, 3), np.uint8), rotate)  # validate early
+        self._rotate = int(rotate)
         self._width = width
         self._height = height
         self._connect_timeout = connect_timeout
@@ -159,6 +181,8 @@ class IPWebcamCapture:
                             np.frombuffer(frames[-1], np.uint8), cv2.IMREAD_COLOR
                         )
                         if img is not None:
+                            if self._rotate:
+                                img = rotate_frame(img, self._rotate)
                             if self._width and self._height:
                                 img = _letterbox(img, self._width, self._height)
                             with self._lock:

@@ -46,6 +46,7 @@ class VoxCPMTTS:
     ):
         self.timesteps = timesteps
         self.cfg_value = cfg_value
+        self.model_path = model_path
         # MLX models are not reentrant; TTSWorker synthesizes on its own thread
         # while precache() runs on the main thread, so serialize generation.
         self._lock = threading.Lock()
@@ -70,6 +71,19 @@ class VoxCPMTTS:
     @property
     def available(self) -> bool:
         return self._model is not None
+
+    @property
+    def cache_id(self) -> str:
+        """Identity of the voice this object produces, for the cue disk cache.
+        Includes the reference clip's size + mtime so a re-promoted
+        `voices/coach.wav` invalidates the cached cues."""
+        if self._model is None:
+            return "say"
+        voice = "zero-shot"
+        if self.voice_wav:
+            st = Path(self.voice_wav).stat()
+            voice = f"{self.voice_wav}:{st.st_size}:{int(st.st_mtime)}"
+        return f"voxcpm2:{self.model_path}:{voice}:{self.timesteps}:{self.cfg_value}"
 
     def warmup(self) -> None:
         """Pay the one-off MLX kernel-compilation cost (~2s) before the loop."""

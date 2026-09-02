@@ -109,6 +109,7 @@ class FakeEngine:
         self._timeline = plan_timeline(self.config.routine)
         self._status = "idle"
         self._t0: Optional[float] = None
+        self._paused_at: Optional[float] = None
         self._seq = 0
         self._seen_keys: set[str] = set()
         self._last_metric_t = -1.0
@@ -129,6 +130,22 @@ class FakeEngine:
         self._events.append(
             EventKind.POSITION_OK, STAGE_ROUTINE, "ตำแหน่งพร้อม", ts=self._t0
         )
+
+    def pause(self) -> None:
+        if self._paused_at is None:
+            self._paused_at = self._clock()
+
+    def resume(self) -> None:
+        # Shift t0 forward by the paused span so the synthetic routine picks up
+        # exactly where it stopped, mirroring the engine's routine clock.
+        if self._paused_at is not None:
+            if self._t0 is not None:
+                self._t0 += self._clock() - self._paused_at
+            self._paused_at = None
+
+    @property
+    def paused(self) -> bool:
+        return self._paused_at is not None
 
     def stop(self) -> None:
         self._status = "finished"
@@ -155,7 +172,7 @@ class FakeEngine:
         return ()
 
     def snapshot(self) -> EngineSnapshot:
-        now = self._clock()
+        now = self._paused_at if self._paused_at is not None else self._clock()
         self._seq += 1
         phase, side, set_index, prog, remaining, countdown = self._phase_at(now)
         self._emit_events(now, phase, set_index, side)
@@ -183,7 +200,10 @@ class FakeEngine:
 
         return EngineSnapshot(
             status=self._status,
-            loading=tuple(LoadStep(n, "ok", "fake") for n in _LOAD_NAMES),
+            loading=tuple(
+                LoadStep(n, "skipped" if n == "pose3d" else "ok", "fake")
+                for n in _LOAD_NAMES
+            ),
             error=None,
             elapsed_s=elapsed,
             camera=CameraStage(
@@ -248,6 +268,7 @@ class FakeEngine:
                 hold_elapsed_s=prog * self.config.routine.hold_s,
                 hold_remaining_s=remaining,
                 t0=self._t0,
+                paused=self.paused,
                 summary_text=(
                     "วันนี้ทำได้ดีมากค่ะ ครั้งหน้าลองเอียงศีรษะให้ค้างนิ่งขึ้นอีกนิด"
                     if phase == "summary"

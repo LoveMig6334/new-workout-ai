@@ -1,9 +1,11 @@
-"""Component 6: the whole-routine timeline.
+"""The routine timeline tracker — separate from the 5 pipeline steps.
 
 Shows what *will* happen across one exercise (countdown, hold, switch sides,
 summary) with the completed part filled in, the active segment's progress, and
 every dynamic event — spoken cue, coaching line, drift, bad framing — pinned
-where it actually landed.
+where it actually landed. Its ▶ Play / ⏸ Pause button drives the real routine
+(`engine.begin_routine()` / `pause()` / `resume()`), so the flow of the real
+exercise can be stepped through from here.
 """
 
 from __future__ import annotations
@@ -13,7 +15,6 @@ import streamlit as st
 
 from engine.events import EventKind
 from engine.timeline import merge_timeline, timeline_duration_s
-from webui.components.stage_card import stage_card
 from webui.format import fmt_clock, phase_th
 
 _STATUS_COLOR = {
@@ -41,7 +42,7 @@ def upcoming(rows, limit: int = 3) -> list:
     return [r for r in rows if r.status == "pending"][:limit]
 
 
-def timeline_figure(rows, total_s: float) -> go.Figure:
+def timeline_figure(rows, total_s: float, height: int = 140) -> go.Figure:
     fig = go.Figure()
 
     def _bar(e, x, base, color, name):
@@ -102,13 +103,13 @@ def timeline_figure(rows, total_s: float) -> go.Figure:
 
     fig.update_layout(
         barmode="overlay",  # bars carry their own `base`, so overlay == stacked
-        height=140,
-        margin=dict(l=8, r=8, t=8, b=24),
+        height=int(height),
+        margin=dict(l=8, r=8, t=4, b=22),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(
             range=[0, total_s],
-            title="seconds into the routine",
+            ticksuffix="s",
             showgrid=True,
             gridcolor="rgba(255,255,255,0.06)",
         ),
@@ -117,7 +118,38 @@ def timeline_figure(rows, total_s: float) -> go.Figure:
     return fig
 
 
-def timeline_panel(engine, snapshot, now: float) -> None:
+def play_button_label(status: str, t0, paused: bool) -> str:
+    """What the transport button should say for the engine's current state."""
+    if t0 is None:
+        return "▶ Play" if status == "ready" else "▶ Play (load models first)"
+    return "▶ Resume" if paused else "⏸ Pause"
+
+
+def on_play_pause(engine, snapshot) -> None:
+    """Play starts the real routine; afterwards the button toggles the engine's
+    routine clock. Inert until the models are loaded."""
+    r = snapshot.routine
+    if r.t0 is None:
+        if snapshot.status == "ready":
+            engine.begin_routine()
+    elif r.paused:
+        engine.resume()
+    else:
+        engine.pause()
+
+
+def next_line(rows) -> str:
+    nxt = upcoming(rows, limit=1)
+    if not nxt:
+        return "ถัดไป: — จบรายการแล้ว —"
+    row = nxt[0]
+    return (
+        f"ถัดไป: {fmt_clock(row.entry.offset_s)} · {row.entry.label_th} "
+        f"({row.entry.label_en})"
+    )
+
+
+def timeline_panel(engine, snapshot, now: float, height: int = 110) -> None:
     entries = engine.timeline()
     total = timeline_duration_s(entries)
     t0 = snapshot.routine.t0
@@ -129,27 +161,41 @@ def timeline_panel(engine, snapshot, now: float) -> None:
     )
     active = next((r for r in rows if r.status == "active"), None)
     badge = f"{fmt_clock(snapshot.elapsed_s)} / {fmt_clock(total)}"
-    with stage_card("6 · Routine timeline", "active" if active else "pending", badge):
+    paused = snapshot.routine.paused
+    with st.container(border=True):
+        head = st.columns([3, 2, 1.2])
+        head[0].markdown("**Routine timeline**")
+        emoji, label = (
+            ("⏸", "Paused")
+            if paused
+            else (("🟢", "Active") if active else ("⚪", "Pending"))
+        )
+        head[1].markdown(
+            f"<div style='text-align:right'>{emoji} {label} · <code>{badge}</code></div>",
+            unsafe_allow_html=True,
+        )
+        with head[2]:
+            disabled = t0 is None and snapshot.status != "ready"
+            if st.button(
+                play_button_label(snapshot.status, t0, paused),
+                key="tl_play",
+                width="stretch",
+                disabled=disabled,
+            ):
+                on_play_pause(engine, snapshot)
+                st.rerun()
         st.plotly_chart(
-            timeline_figure(rows, total),
+            timeline_figure(rows, total, height=height),
             width="stretch",
             key="timeline",
         )
-        cols = st.columns([2, 3])
-        with cols[0]:
-            st.markdown(
-                f"**ตอนนี้:** {phase_th(snapshot.routine.phase)}"
-                + (f" · {snapshot.routine.side}" if snapshot.routine.side else "")
-            )
-            if active is not None:
-                st.progress(active.progress, text=active.entry.label_th)
-        with cols[1]:
-            st.markdown("**ถัดไป**")
-            nxt = upcoming(rows)
-            if not nxt:
-                st.caption("— จบรายการแล้ว —")
-            for row in nxt:
-                st.caption(
-                    f"{fmt_clock(row.entry.offset_s)} · {row.entry.label_th} "
-                    f"({row.entry.label_en})"
-                )
+        foot = st.columns([1, 2])
+        foot[0].markdown(
+            f"**ตอนนี้:** {phase_th(snapshot.routine.phase)}"
+            + (f" · {snapshot.routine.side}" if snapshot.routine.side else "")
+            + (f" · {active.entry.label_th} {active.progress:.0%}" if active else "")
+        )
+        foot[1].markdown(
+            f"<div style='text-align:right'>{next_line(rows)}</div>",
+            unsafe_allow_html=True,
+        )

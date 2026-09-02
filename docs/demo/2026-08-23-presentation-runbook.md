@@ -13,29 +13,45 @@ laptop.
    With the real engine this is a two-click Start: the first click builds and
    loads the models (~40 s, button disabled while loading); once the status
    pill flips to Ready, press **▶ Start** again to actually begin the
-   routine. This warms the CoreML cache, the MLX kernels and the TTS voice;
-   the second run is noticeably faster and the coaching voice is noticeably
-   more responsive.
+   routine. This warms the CoreML cache, the MLX kernels, the TTS voice and
+   the cue-clip cache (`models/tts_cue_cache/` — the loading panel should
+   then read `voxcpm · 9/9 cues from cache`, taking the TTS stage from ~9 s
+   to ~2 s); the second run is noticeably faster and the coaching voice is
+   noticeably more responsive.
 3. Volume up. The coach speaks Thai through the laptop speakers.
+   The whole Home page must fit the projector without scrolling: if it does
+   not, open **⚙ Setting** in the sidebar and lower *Video panels 1–2 height* /
+   *Chart panels 3–4 height* / *Timeline height* (or widen the video column
+   with *Video column width*) (or untick *Show routine timeline*); drag the sidebar's
+   right edge to give the grid more width, or press **◀ Minimize**.
+   The timeline strip's **▶ Play / ⏸ Pause** starts and pauses the real
+   routine (the routine clock freezes; camera and pose keep streaming) —
+   use it to walk the audience through a hold one step at a time.
 4. Close other camera apps (Zoom, Photo Booth, another browser tab with
    camera access) — they hold the device and the dashboard's camera panel
    will show a blank or frozen frame if it loses the race for it.
 5. If using the phone camera: same Wi-Fi, IP Webcam app running, paste the
    URL into the control bar and confirm the camera panel shows the phone's
-   view before you rely on it.
+   view before you rely on it. Holding the phone upright streams the sensor
+   frame sideways — the **Rotate** picker defaults to 270° for the `ip`
+   source (90° was upside-down on the demo phone); if the person is still
+   wrong pick 90° or 180°. Change it *before* pressing Start (it is part of the engine config).
 6. Launch once from the same terminal app you'll use on stage so macOS grants
    camera access to the `streamlit` subprocess; a first-launch permission
    prompt looks like a `camera failed` stage — approve it and press
    Stop/Start.
-7. `ffmpeg` is optional; without it clips stay WAV and the Voice panel still
+7. The status pill's fps should sit at the camera's native rate (~28–30 fps
+   on the built-in webcam) with the browser open. If it hovers around 12–15
+   with RTMPose at ~45 ms, Streamlit's per-rerun garbage collection is back
+   on — confirm `.streamlit/config.toml` still has `runner.postScriptGC =
+   false` and that you launched via `main.py` (see
+   `docs/perf/2026-08-30-streamlit-gc-stall.md`).
+8. `ffmpeg` is optional; without it clips stay WAV and the Voice panel still
    replays them.
-8. **Human check — drag the 3D rig.** This has never been verified by
-   automated tests (headless Chrome cannot do a mouse drag). With the app
-   running, click-and-drag inside the 3D panel yourself and confirm it
-   rotates smoothly. If it doesn't respond, say "the 3D view is
-   visualization-only, here's the same data as angles" and move on rather
-   than fighting it live — see the talk track below, this is a line you can
-   say naturally anyway.
+8. **Human check — the 2D skeleton.** Tilt your head left and right and
+   confirm the red mid-shoulder → nose line in panel 3 follows you and the
+   plot is mirrored the same way as the camera (your left is the screen's
+   left).
 9. **Human check — the Log page.** Switch to the Log page, click through the
    event-type multiselect filter (toggle a couple of types on/off and confirm
    the event list actually filters), and open the recorded-session dropdown
@@ -51,7 +67,7 @@ laptop.
 | Setup | "Office-syndrome stretch coach — everything runs on this laptop, nothing leaves the machine." | Control bar |
 | Start | Press ▶ Start (models are already warm from the run-through above, so this click begins the routine directly — on a cold process you'd need a second click once Ready), sit in frame | Camera panel |
 | Pose | "RTMPose on the Neural Engine, 17 keypoints, ~18 ms a frame." | Pose panel + latency badge |
-| 3D | "MotionBERT lifts a 3D rig — we keep it for visualization; the angles come from the 2D keypoints because the 3D lift is unreliable for seated desk framing." | 3D panel (drag it if you rehearsed it working) |
+| Skeleton | "Panel 3 is the same COCO-17 keypoints the scorer reads, on a 2D plane — no 3D lift: MotionBERT was unreliable for seated desk framing, so we measure directly in 2D." | Skeleton panel |
 | Angles | "The rule base measures head tilt against your own calibrated neutral, with a tolerance band." Tilt out of the band deliberately. | Gauge going amber |
 | LLM | "A 4B Qwen writes the coaching line in Thai, on-device." Open the prompt expander. | LLM panel |
 | Voice | "VoxCPM2 speaks it — same voice every time, cloned from one designed clip." | Voice panel + clip list |
@@ -81,7 +97,7 @@ change the selector, press Start again.
    of the rehearsal fallback below.
 3. Everything fails → quit and relaunch with
    `WORKOUT_UI_ENGINE=fake uv run python main.py`. The dashboard behaves
-   identically with synthetic data — camera feed, pose, 3D rig, angles,
+   identically with synthetic data — camera feed, pose, skeleton, angles,
    LLM text, voice clips and timeline are all simulated but structurally
    real. Say so plainly rather than pretending it's a live camera feed.
 4. No network needed at any point — VoxCPM2 and Qwen are local. Only the
@@ -95,11 +111,10 @@ change the selector, press Start again.
 - The 25-second hold is wall-clock — the timer does not pause when form
   drifts. Drifting out of the tolerance band lowers the score instead of
   extending the hold.
-- The 3D rig is visualization only. It's a MotionBERT lift finetuned on
-  full-body standing/walking data (Human3.6M), which produces structurally
-  invalid output for a seated, upper-body-only desk framing. The angles
-  shown everywhere else in the UI are computed directly from the 2D
-  keypoints, not from the 3D rig.
+- There is no 3D lift in the demo. MotionBERT (finetuned on full-body
+  standing/walking Human3.6M data) produced structurally invalid output for
+  a seated, upper-body-only desk framing, so it was dropped; every angle is
+  computed directly from the 2D keypoints and panel 3 shows those keypoints.
 - `WORKOUT_UI_ENGINE=fake` rehearsal mode is synthetic end to end — it is a
   faithful stand-in for rehearsing the UI, not a claim that the pipeline
   works without a camera or GPU.

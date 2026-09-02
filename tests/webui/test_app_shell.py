@@ -131,3 +131,104 @@ def test_start_is_disabled_and_inert_once_the_routine_is_running():
     start.click().run()
     starts = [e for e in engine.events_since(0) if e.kind == "session_start"]
     assert len(starts) == 1
+
+
+def test_page_is_branded_klaisen():
+    from webui.nav import APP_NAME, APP_TAGLINE
+
+    assert APP_NAME == "KlaiSen V2.1"
+    assert APP_TAGLINE == "Demo WebUI"
+    at = _run()
+    assert any(APP_NAME in m.value for m in at.sidebar.markdown)
+
+
+def test_layout_settings_have_defaults_and_are_adjustable():
+    at = _run()
+    assert at.session_state["panel_h"] > 0
+    assert at.session_state["timeline_h"] > 0
+    assert at.session_state["show_timeline"] is True
+    slider = next(s for s in at.sidebar.slider if s.key == "timeline_h")
+    slider.set_value(200).run()
+    assert not at.exception
+    assert at.session_state["timeline_h"] == 200
+
+
+def test_video_panels_scale_independently_of_the_chart_panels():
+    from webui.pages.home import grid
+
+    at = _run()
+    next(b for b in at.button if b.key == "ctl_start").click().run()
+    assert at.session_state["video_h"] > 0 and at.session_state["video_w"] > 0
+    next(s for s in at.sidebar.slider if s.key == "video_h").set_value(400).run()
+    next(s for s in at.sidebar.slider if s.key == "video_w").set_value(2.5).run()
+    assert not at.exception
+    assert at.session_state["video_h"] == 400
+    assert at.session_state["panel_h"] != 400  # chart panels untouched
+    assert grid(2.5) == [2.5, 1.5, 0.9]
+    # The CSS cap follows the video slider, not the chart one.
+    css = " ".join(m.value for m in at.markdown if "stImage" in m.value)
+    assert "max-height: 400px" in css
+
+
+def test_home_has_the_five_steps_and_the_timeline_after_start():
+    at = _run()
+    next(b for b in at.button if b.key == "ctl_start").click().run()
+    text = " ".join(m.value for m in at.markdown)
+    for title in (
+        "1 · Camera input",
+        "2 · Pose estimation",
+        "3 · 2D skeleton",
+        "4 · Angle measurement",
+        "5 · Local LLM",
+        "Voice (TTS)",
+        "Routine timeline",
+    ):
+        assert title in text, title
+
+
+def test_timeline_can_be_hidden_from_settings():
+    at = _run()
+    next(b for b in at.button if b.key == "ctl_start").click().run()
+    next(c for c in at.sidebar.checkbox if c.key == "show_timeline").uncheck().run()
+    assert not at.exception
+    assert "Routine timeline" not in " ".join(m.value for m in at.markdown)
+
+
+def test_timeline_play_starts_the_routine_then_toggles_pause(tmp_path):
+    at = _run()
+    # With the FakeEngine a single ▶ Start click both builds the engine and
+    # begins the routine (it is Ready immediately), so hand the page a ready,
+    # not-yet-started engine directly to exercise the timeline's own ▶ Play.
+    from engine.fake import FakeEngine
+
+    engine = FakeEngine(runs_dir=tmp_path)
+    engine.start()
+    at.session_state["engine"] = engine
+    at.run()
+    assert engine.snapshot().routine.t0 is None
+    play = next(b for b in at.button if b.key == "tl_play")
+    assert play.label.startswith("▶ Play")
+    play.click().run()
+    assert not at.exception
+    assert engine.snapshot().routine.t0 is not None
+
+    pause = next(b for b in at.button if b.key == "tl_play")
+    assert pause.label == "⏸ Pause"
+    pause.click().run()
+    assert engine.snapshot().routine.paused is True
+    resume = next(b for b in at.button if b.key == "tl_play")
+    assert resume.label == "▶ Resume"
+    resume.click().run()
+    assert engine.snapshot().routine.paused is False
+
+
+def test_control_bar_has_a_rotate_picker_that_only_applies_to_the_ip_source():
+
+    at = _run()
+    rotate = next(sb for sb in at.selectbox if sb.key == "ip_rotate")
+    assert rotate.value == 270  # portrait phone default
+    assert rotate.proto.disabled is True  # webcam source -> inert
+    # The webcam never rotates, whatever the picker says.
+    at.session_state["source"] = "webcam"
+    at.run()
+    assert at.session_state["ip_rotate"] == 270

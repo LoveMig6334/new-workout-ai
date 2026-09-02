@@ -1,4 +1,26 @@
-"""Home — all six pipeline stages on one page, each polling at its own rate.
+"""Home — the 5 pipeline steps on one screen (no scrolling) plus the routine
+timeline tracker underneath.
+
+Grid (matches the KlaiSen V2.1 mock-up):
+
+    ┌ 1 Camera input ─┐ ┌ 3 2D skeleton ──┐ ┌ 5 Local LLM ┐
+    ├ 2 Pose estimate ┤ ├ 4 Angle measure ┤ ├   Voice TTS ┤
+    └─────────────────┘ └─────────────────┘ └─────────────┘
+    ┌ Routine timeline ─────────────────────────── ▶ Play ┐
+
+Poll rates: the camera panel reruns at 30 Hz and the pose panel at 15 Hz —
+Streamlit ships each frame as a new media URL, and with `runner.postScriptGC`
+off a fragment rerun costs ~10-20 ms of GIL, so the browser shows ~26 / ~15 fps
+while the engine keeps its ~28 fps (measured, see
+docs/perf/2026-08-30-streamlit-gc-stall.md "Displayed fps"). The old 0.3 s /
+0.5 s rates were chosen when every rerun carried a 100 ms GC and made the
+"30 fps" camera look like a 3 fps slideshow. The slower panels (skeleton, scoring,
+LLM, voice, timeline) change far less often and keep their own rates.
+
+Sizes come from the ⚙ Setting panel (session_state): `video_h` / `video_w`
+scale panels 1-2 (image height cap + column weight), `panel_h` the chart panels
+3-4, `timeline_h` the strip, `show_timeline` hides it — so the grid can be
+fitted to the projector without touching code.
 
 **Never call a `run_every` fragment as a bare sibling of other elements.** Each
 one must be the only child of a container the main script itself created (a
@@ -21,12 +43,20 @@ import time
 
 import streamlit as st
 
-from webui.components.audio_panel import audio_archive, audio_panel
+from webui.components.audio_panel import audio_panel
 from webui.components.llm_panel import llm_panel
-from webui.components.rig3d import rig_panel
 from webui.components.scoring import scoring_panel
+from webui.components.skeleton2d import skeleton_panel
 from webui.components.timeline import timeline_panel
 from webui.components.video import camera_panel, pose_panel
+
+# Column weights: the video column's weight is the user's `video_w` setting;
+# the chart and text columns are fixed.
+GRID_FIXED = (1.5, 0.9)
+
+
+def grid(video_w: float) -> list[float]:
+    return [float(video_w), *GRID_FIXED]
 
 
 def render(engine) -> None:
@@ -34,58 +64,56 @@ def render(engine) -> None:
         st.info("Press **▶ Start** to load the models and begin the routine.")
         return
 
-    @st.fragment(run_every=0.3)
+    panel_h = int(st.session_state["panel_h"])
+    timeline_h = int(st.session_state["timeline_h"])
+
+    @st.fragment(run_every=0.033)
     def _camera() -> None:
         camera_panel(engine.snapshot())
 
-    @st.fragment(run_every=0.5)
+    @st.fragment(run_every=0.066)
     def _pose() -> None:
         pose_panel(engine.snapshot())
 
-    @st.fragment(run_every=3.0)
-    def _rig() -> None:
-        rig_panel(engine.snapshot())
+    @st.fragment(run_every=0.2)
+    def _skeleton() -> None:
+        skeleton_panel(engine.snapshot(), height=panel_h)
 
     @st.fragment(run_every=0.75)
     def _scoring() -> None:
-        scoring_panel(engine.snapshot())
+        scoring_panel(engine.snapshot(), height=int(panel_h * 0.8))
 
     @st.fragment(run_every=2.0)
-    def _feedback() -> None:
-        snapshot = engine.snapshot()
-        left, right = st.columns(2)
-        with left:
-            llm_panel(snapshot)
-        with right:
-            audio_panel(snapshot, engine.session().audio_dir)
+    def _llm() -> None:
+        llm_panel(engine.snapshot())
 
-    @st.fragment(run_every=6.0)
-    def _archive() -> None:
-        # Slower than `_feedback` so replaying a clip is not interrupted; reads
-        # `engine.clips()` itself rather than taking them as an argument.
-        audio_archive(engine.clips(), engine.session().audio_dir)
+    @st.fragment(run_every=2.0)
+    def _voice() -> None:
+        audio_panel(engine.snapshot(), engine.session().audio_dir)
 
     @st.fragment(run_every=1.5)
     def _timeline() -> None:
-        timeline_panel(engine, engine.snapshot(), time.monotonic())
+        timeline_panel(engine, engine.snapshot(), time.monotonic(), height=timeline_h)
 
-    # Every `run_every` fragment is called as the ONLY child of a plain
-    # container the *main script* owns. This is load-bearing, not cosmetic —
-    # see the module docstring above. `_pose`/`_rig` already satisfy it: each is
-    # the only child of a main-script column.
-    with st.container():
-        _camera()
-    # Pose panel with the 3-D rig *beside* it, in one row (spec §components).
-    pose_col, rig_col = st.columns([2, 1])
-    with pose_col:
-        _pose()
-    with rig_col:
-        _rig()
-    with st.container():
-        _scoring()
-    with st.container():
-        _feedback()
-    with st.container():
-        _archive()
-    with st.container():
-        _timeline()
+    # Every `run_every` fragment is the ONLY child of a plain container the
+    # *main script* owns — load-bearing, see the module docstring.
+    col_video, col_geom, col_text = st.columns(grid(st.session_state["video_w"]))
+    with col_video:
+        with st.container():
+            _camera()
+        with st.container():
+            _pose()
+    with col_geom:
+        with st.container():
+            _skeleton()
+        with st.container():
+            _scoring()
+    with col_text:
+        with st.container():
+            _llm()
+        with st.container():
+            _voice()
+
+    if st.session_state["show_timeline"]:
+        with st.container():
+            _timeline()

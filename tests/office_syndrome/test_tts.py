@@ -163,3 +163,48 @@ def test_default_player_is_used_when_none_is_injected():
 
     worker = TTSWorker(_FakeTTS())
     assert worker._player is not None
+
+
+def test_precache_persists_cues_to_disk_and_reuses_them(tmp_path):
+    from feedback.tts import TTSWorker
+
+    first = _FakeTTS()
+    hits = TTSWorker(first).precache(
+        {"count_3": "สาม", "done": "เยี่ยม"}, cache_dir=tmp_path
+    )
+    assert hits == 0
+    assert sorted(first.calls) == ["สาม", "เยี่ยม"]
+    assert len(list(tmp_path.glob("*.wav"))) == 2
+
+    second = _FakeTTS()
+    w = TTSWorker(second)
+    hits = w.precache({"count_3": "สาม", "done": "เยี่ยม"}, cache_dir=tmp_path)
+    assert hits == 2
+    assert second.calls == []  # nothing re-synthesized
+    assert w._cue_cache["count_3"] == (b"AUDIO", ".wav", "สาม")
+
+
+def test_precache_cache_is_keyed_on_the_synthesizer_identity(tmp_path):
+    from feedback.tts import TTSWorker, cue_cache_stem
+
+    class _VoiceA(_FakeTTS):
+        cache_id = "voxcpm2:coach.wav:10"
+
+    class _VoiceB(_FakeTTS):
+        cache_id = "voxcpm2:coach.wav:7"
+
+    assert cue_cache_stem(_VoiceA(), "สาม") != cue_cache_stem(_VoiceB(), "สาม")
+    assert cue_cache_stem(_VoiceA(), "สาม") == cue_cache_stem(_VoiceA(), "สาม")
+
+    TTSWorker(_VoiceA()).precache({"count_3": "สาม"}, cache_dir=tmp_path)
+    b = _VoiceB()
+    hits = TTSWorker(b).precache({"count_3": "สาม"}, cache_dir=tmp_path)
+    assert hits == 0 and b.calls == ["สาม"]  # a different voice does not hit
+
+
+def test_precache_without_cache_dir_always_synthesizes():
+    from feedback.tts import TTSWorker
+
+    fake = _FakeTTS()
+    assert TTSWorker(fake).precache({"count_3": "สาม"}) == 0
+    assert fake.calls == ["สาม"]

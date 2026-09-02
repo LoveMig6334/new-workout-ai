@@ -10,6 +10,7 @@ channel for live LLM coaching.
 from __future__ import annotations
 
 import io
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -79,6 +80,13 @@ class GeminiTTS:
                 print(f"[tts] Gemini client init failed; using macOS say: {e}")
                 self._client = None
 
+    @property
+    def cache_id(self) -> str:
+        """Identity of the voice this object produces, for the cue disk cache."""
+        if self._client is None:
+            return f"say:{_SAY_VOICE}"
+        return f"gemini:{_GEMINI_TTS_MODEL}:{self.voice}"
+
     def synthesize(self, text: str) -> tuple[bytes, str]:
         if self._client is not None:
             try:
@@ -115,6 +123,12 @@ class GeminiTTS:
 
     def _synthesize_say(self, text: str) -> bytes:
         return synthesize_say(text)
+
+
+def cue_cache_stem(tts, text: str) -> str:
+    """Filename stem (no suffix) for one (synthesizer, phrase) pair."""
+    ident = getattr(tts, "cache_id", None) or type(tts).__name__
+    return hashlib.sha1(f"{ident}\x00{text}".encode("utf-8")).hexdigest()
 
 
 class TTSWorker:
@@ -154,14 +168,49 @@ class TTSWorker:
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
-    def precache(self, phrases: dict[str, str]) -> None:
-        """Synthesize fixed cue phrases once (blocking). Call at startup."""
+    def precache(
+        self, phrases: dict[str, str], cache_dir: Optional[Path | str] = None
+    ) -> int:
+        """Load (or synthesize) the fixed cue phrases once, blocking. Call at
+        startup, before `start()`.
+
+        With `cache_dir`, every clip is persisted as
+        `<cache_dir>/<sha1(cache_id + text)><suffix>` and reused on the next
+        launch, so the on-device TTS only pays its ~1-2 s per phrase the first
+        time a (voice, phrase) pair is ever seen. The cache key comes from the
+        synthesizer's `cache_id` (model, voice clip, timesteps, …) so promoting
+        a new `voices/coach.wav` or changing engines invalidates it naturally;
+        a synthesizer without `cache_id` is keyed on its class name.
+
+        Returns the number of phrases that came from the disk cache."""
         assert not self._running, "precache() must be called before start()"
+        cache = Path(cache_dir) if cache_dir is not None else None
+        if cache is not None:
+            cache.mkdir(parents=True, exist_ok=True)
+        hits = 0
         for key, text in phrases.items():
-            audio, suffix = self._tts.synthesize(text)
+            audio = suffix = None
+            stem = cache / cue_cache_stem(self._tts, text) if cache else None
+            if stem is not None:
+                for candidate in stem.parent.glob(stem.name + ".*"):
+                    try:
+                        audio, suffix = candidate.read_bytes(), candidate.suffix
+                    except OSError:
+                        audio = suffix = None
+                    if audio:
+                        hits += 1
+                        break
+            if audio is None or suffix is None:
+                audio, suffix = self._tts.synthesize(text)
+                if stem is not None:
+                    try:
+                        stem.with_suffix(suffix).write_bytes(audio)
+                    except OSError as e:  # cache is best-effort
+                        print(f"[tts] cue cache write failed: {e}")
             self._cue_cache[key] = (audio, suffix, text)
             if self._on_clip is not None:
                 self._on_clip(audio, suffix, "cue", text, key)
+        return hits
 
     def start(self) -> None:
         self._running = True

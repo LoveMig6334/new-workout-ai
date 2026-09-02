@@ -31,7 +31,9 @@ def test_starts_idle_then_ready(tmp_path):
     assert engine.snapshot().status == "idle"
     engine.start()
     assert engine.snapshot().status == "ready"
-    assert all(s.status == "ok" for s in engine.snapshot().loading)
+    steps = {s.name: s.status for s in engine.snapshot().loading}
+    assert steps.pop("pose3d") == "skipped"  # MotionBERT is out of the demo
+    assert all(v == "ok" for v in steps.values())
 
 
 def test_session_dir_is_created_lazily_under_runs_dir(tmp_path):
@@ -161,3 +163,27 @@ def test_events_are_emitted_exactly_once_across_repeated_snapshots(tmp_path):
         engine.snapshot()
     count_after = len(engine.events_since(0))
     assert count_after == count_before
+
+
+def test_pause_freezes_the_synthetic_routine_and_resume_shifts_t0(tmp_path):
+    engine, clock = _engine(tmp_path)
+    engine.start()
+    engine.begin_routine()
+    clock.advance(4.0)  # 3 s countdown -> into the first hold
+    before = engine.snapshot()
+    assert before.routine.phase == "hold"
+
+    engine.pause()
+    clock.advance(30.0)  # would normally finish the hold and switch sides
+    paused = engine.snapshot()
+    assert paused.routine.paused is True
+    assert paused.routine.phase == "hold"
+    assert paused.routine.hold_elapsed_s == before.routine.hold_elapsed_s
+
+    engine.resume()
+    resumed = engine.snapshot()
+    assert resumed.routine.paused is False
+    assert resumed.routine.phase == "hold"
+    assert abs(resumed.routine.hold_elapsed_s - before.routine.hold_elapsed_s) < 1e-6
+    clock.advance(1.0)
+    assert engine.snapshot().routine.hold_elapsed_s > before.routine.hold_elapsed_s
