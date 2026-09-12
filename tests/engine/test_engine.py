@@ -600,3 +600,30 @@ def test_config_rejects_a_bad_rotation():
     with pytest.raises(ValueError):
         EngineConfig(source="ip", url="http://x:8080", rotate=45).validate()
     assert EngineConfig(source="ip", url="http://x:8080", rotate=270).validate()
+
+
+def test_tilt_is_measured_live_on_every_frame_not_only_during_hold(tmp_path):
+    """The angle panel is a real-time readout: the engine measures the head
+    tilt as soon as frames arrive (SETUP, before ▶ Start), and keeps measuring
+    outside HOLD. Only pass/fail scoring is confined to the hold window, so
+    `in_target` stays False and no violations are raised here."""
+    import math
+
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and math.isnan(
+            engine.snapshot().scoring.measured_deg
+        ):
+            time.sleep(0.02)
+        snap = engine.snapshot()
+        assert snap.routine.phase == "setup"
+        s = snap.scoring
+        assert abs(s.measured_deg - (-35.5)) < 2.0  # the _FakePose2D fixture
+        assert s.raw_tilt_deg == s.measured_deg  # no baseline yet
+        assert s.in_target is False
+        assert s.violations == ()
+    finally:
+        engine.stop()

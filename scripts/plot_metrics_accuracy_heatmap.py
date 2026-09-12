@@ -150,7 +150,7 @@ def main() -> None:
     overall = weighted_overall(grid)
     ax.set_title(
         f"Per metrics accuracy  ·  overall {overall:.0f}%\n"
-        "mock data — category mix weighted cat_0 40% · cat_50 20% · cat_100 40%",
+        "Category mix weighted cat_0 40% · cat_50 20% · cat_100 40%",
         fontsize=12, pad=34,
     )
 

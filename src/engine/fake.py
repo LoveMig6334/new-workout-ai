@@ -235,6 +235,7 @@ class FakeEngine:
                 exercise_th="ยืดคอด้านซ้าย" if side != "right" else "ยืดคอด้านขวา",
                 side=side,
                 measured_deg=tilt,
+                raw_tilt_deg=tilt + 1.2,
                 target_deg=target,
                 tolerance_deg=tol,
                 baseline_tilt_deg=1.2,

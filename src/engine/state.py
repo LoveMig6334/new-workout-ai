@@ -63,7 +63,8 @@ class ScoringStage:
     exercise_name: Optional[str] = None
     exercise_th: str = ""
     side: Optional[str] = None
-    measured_deg: float = float("nan")
+    measured_deg: float = float("nan")  # baseline-relative: what the rules score
+    raw_tilt_deg: float = float("nan")  # as detected in the frame, before baseline
     target_deg: Optional[float] = None
     tolerance_deg: Optional[float] = None
     baseline_tilt_deg: Optional[float] = None

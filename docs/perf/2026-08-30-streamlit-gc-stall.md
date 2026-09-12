@@ -102,3 +102,33 @@ two `<img>` `src` attributes (headless Chrome, real pipeline):
 remaining gap to the camera's 30 fps is Streamlit's per-rerun cost, not the
 pipeline; a push transport (MJPEG / WebRTC) would close it, which is the
 streaming-server direction anyway.
+
+## Camera / pose panel blink (follow-up, 2026-09-10)
+
+At 30 Hz the camera panel *blinked*: individual frames rendered as a blank
+`<img>`. Cause, in Streamlit 1.62: `st.image(bytes)` registers the frame with
+the `MediaFileManager`, which keys files by element position
+(`_files_by_session_and_coord`), so each new frame at the same position orphans
+the previous one — and `ScriptRunner` calls `remove_orphaned_files()` at the
+end of **every** script run, fragment reruns included. The browser gets the
+delta for frame N and fetches `/media/<hash>`; if fragment run N+1 (33 ms
+later) has already deleted it, the request 404s and the image goes blank for
+one frame.
+
+Measured with a headless-Chrome `MutationObserver` on the two `<img>` tags
+(`load` / `error` listeners), fake engine, loopback, idle machine, 20 s:
+
+| frames                     | src swaps | failed loads |
+|----------------------------|-----------|--------------|
+| `st.image(bytes)` (before) | 890       | 6            |
+| `data:` URL (after)        | 893       | 0            |
+
+Fix: `webui/components/video.py::jpeg_data_url` inlines each JPEG as a
+`data:image/jpeg;base64,…` URL. `image_to_url` returns `data:` URLs untouched,
+so nothing is registered with the media manager, nothing is deleted, and the
+frame needs no second HTTP round trip. Cost: the delta carries the base64
+frame (+33 %), ~3–4 MB/s over the loopback websocket for two 30/15 Hz panels.
+
+Same follow-up: the angle panel now polls at 0.25 s (was 0.75 s) and the engine
+measures the head tilt on every frame the view allows, not only during HOLD,
+so the gauge is a real-time readout from the first frame.

@@ -118,7 +118,7 @@ Each UI component polls at the rate it deserves, via independent
 | control-bar status  | 1.0 s   | status pill, elapsed, fps, load steps |
 | camera video        | 0.3 s   | ~25 KB JPEG @ 960 px                 |
 | pose video          | 0.5 s   | ~25 KB JPEG @ 960 px                 |
-| angles / scoring    | 0.75 s  | numbers + plotly gauge               |
+| angles / scoring    | 0.25 s  | numbers + plotly gauge               |
 | timeline            | 1.5 s   | numbers + markers                    |
 | LLM + voice         | 2.0 s   | text + clip list                     |
 | voice archive       | 6.0 s   | up to 12 audio players               |

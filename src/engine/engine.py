@@ -12,6 +12,7 @@ test with no weights on disk.
 from __future__ import annotations
 
 import gc
+import math
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -694,12 +695,26 @@ class PipelineEngine:
             in_target = False
             violations: list[RuleViolation] = []
             measured_deg = float("nan")
-            if fsm.phase is RoutinePhase.HOLD and side is not None and view_ok:
-                ex = self._exercises[side]
+            raw_tilt_deg = float("nan")
+            if view_ok:
+                # Measure on EVERY frame the view allows -- not only during
+                # HOLD -- so the angle panel tracks the head in real time from
+                # the first frame (before Start, while positioning, between
+                # sets). Both sides share the same measurement; only the
+                # pass/fail scoring below is confined to the hold window.
+                ex = self._exercises[side or "left"]
                 pf = PoseFrame(rnow, kps, scores, frame.shape[:2])
                 measured = ex.measure(pf, baseline=baseline)
                 measured_deg = float(measured.get("head_lateral_tilt", float("nan")))
-                in_target, violations = score_frame(ex.target, measured)
+                raw_tilt_deg = measured_deg
+                if (
+                    baseline is not None
+                    and not math.isnan(measured_deg)
+                    and not math.isnan(baseline.head_lateral_tilt_deg)
+                ):
+                    raw_tilt_deg = measured_deg + baseline.head_lateral_tilt_deg
+                if fsm.phase is RoutinePhase.HOLD and side is not None:
+                    in_target, violations = score_frame(ex.target, measured)
 
             if fsm.phase is RoutinePhase.POSITIONING and pose_ready:
                 calib_samples.append((kps, scores))
@@ -913,6 +928,7 @@ class PipelineEngine:
                 in_target=in_target,
                 violations=violations,
                 measured_deg=measured_deg,
+                raw_tilt_deg=raw_tilt_deg,
                 baseline=baseline,
                 cur=cur,
                 live_score=live_score,
@@ -1050,6 +1066,7 @@ class PipelineEngine:
                     exercise_th=ex.display_th,
                     side=side,
                     measured_deg=kw["measured_deg"],
+                    raw_tilt_deg=kw["raw_tilt_deg"],
                     target_deg=joint.target_deg,
                     tolerance_deg=joint.tolerance_deg,
                     baseline_tilt_deg=(

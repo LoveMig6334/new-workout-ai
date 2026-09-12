@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from urllib.parse import urlparse
 
 import streamlit as st
@@ -14,6 +15,25 @@ _PLACEHOLDER = "Waiting for the first frame…"
 
 # The five joints the view gate + head_lateral_tilt_2d depend on.
 _KEY_JOINTS = (("nose", 0), ("L-ear", 3), ("R-ear", 4), ("L-sh", 5), ("R-sh", 6))
+
+
+def jpeg_data_url(jpeg: bytes) -> str:
+    """Inline a JPEG as a `data:` URL for `st.image`.
+
+    Passing raw bytes to `st.image` registers them with Streamlit's
+    MediaFileManager and ships the browser a `/media/<hash>` URL to fetch over
+    HTTP. The manager keys files by element position, so each new frame at the
+    same position orphans the previous one, and Streamlit removes orphans at
+    the end of EVERY script run — including each 30 Hz fragment rerun. Whenever
+    the browser's fetch of frame N lands after fragment run N+1 has already
+    deleted it, the request 404s and the `<img>` goes blank for a frame: the
+    camera panel "blinks". Measured with a headless-Chrome MutationObserver on
+    the fake engine (an idle machine, loopback): 6 failed loads in 890 frame
+    swaps over 20 s; the real pipeline at ~140 % CPU is far worse. A data URL
+    never touches the media manager or the network, so there is nothing to
+    delete and nothing to 404 — the same frame bytes, inlined in the delta.
+    """
+    return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
 
 
 def camera_caption(cam: CameraStage) -> str:
@@ -48,7 +68,7 @@ def camera_panel(snapshot) -> None:
         f"{cam.fps:.0f} fps",
     ):
         if cam.jpeg:
-            st.image(cam.jpeg, width="stretch")
+            st.image(jpeg_data_url(cam.jpeg), width="stretch")
         else:
             st.info(_PLACEHOLDER)
         st.caption(camera_caption(cam))
@@ -59,7 +79,7 @@ def pose_panel(snapshot) -> None:
     status = "ok" if (pose.ok and pose.view_ok) else "warn"
     with stage_card("2 · Pose estimation", status, fmt_ms(pose.infer_ms)):
         if pose.overlay_jpeg:
-            st.image(pose.overlay_jpeg, width="stretch")
+            st.image(jpeg_data_url(pose.overlay_jpeg), width="stretch")
         else:
             st.info(_PLACEHOLDER)
         joints = joint_confidences(pose)

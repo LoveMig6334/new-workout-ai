@@ -84,9 +84,33 @@ def violations_line(violations) -> str:
     )
 
 
+def measurement_line(s) -> str:
+    """The live measurement, one line: the tilt as *detected* in the frame and,
+    once a baseline exists, the *vs neutral* delta the rules actually score
+    (the two coincide until calibration), then the target band and baseline."""
+    tol = s.tolerance_deg if s.tolerance_deg is not None else 10.0
+    parts = [f"tilt (2D) · detected {fmt_deg(s.raw_tilt_deg)}"]
+    if s.baseline_tilt_deg is not None:
+        parts.append(f"vs neutral {fmt_deg(s.measured_deg)}")
+    parts.append(f"target {fmt_deg(s.target_deg)} ±{tol:.0f}°")
+    parts.append(f"baseline {fmt_deg(s.baseline_tilt_deg)}")
+    if s.violations:
+        parts.append(violations_line(s.violations))
+    return " · ".join(parts)
+
+
+def target_state_line(in_target: bool, phase: str) -> str:
+    """Pass/fail only means something during a hold; outside it the panel is
+    measuring live but not scoring, and says so instead of a permanent 🟠."""
+    if phase != "hold":
+        return "⚪ **วัดมุมแบบเรียลไทม์** · ยังไม่ได้ให้คะแนน"
+    return "🟢 **อยู่ในช่วงเป้าหมาย**" if in_target else "🟠 **ยังไม่เข้าเป้าหมาย**"
+
+
 def scoring_panel(snapshot, height: int = 220) -> None:
     s = snapshot.scoring
-    status = "ok" if s.in_target else ("warn" if s.side else "pending")
+    phase = snapshot.routine.phase
+    status = "ok" if s.in_target else ("warn" if phase == "hold" else "pending")
     with stage_card("4 · Angle measurement", status, f"{s.live_score}/100"):
         tol = s.tolerance_deg if s.tolerance_deg is not None else 10.0
         left, right = st.columns([1.0, 1.15])
@@ -102,9 +126,7 @@ def scoring_panel(snapshot, height: int = 220) -> None:
                 key="gauge",
             )
         with right:
-            st.markdown(
-                "🟢 **อยู่ในช่วงเป้าหมาย**" if s.in_target else "🟠 **ยังไม่เข้าเป้าหมาย**"
-            )
+            st.markdown(target_state_line(s.in_target, phase))
             st.progress(
                 min(1.0, s.live_score / 100), text=budget_line(s.live_components)
             )
@@ -117,8 +139,4 @@ def scoring_panel(snapshot, height: int = 220) -> None:
                     else ""
                 )
             )
-        st.caption(
-            f"tilt (2D) · target {fmt_deg(s.target_deg)} ±{tol:.0f}° · "
-            f"baseline {fmt_deg(s.baseline_tilt_deg)}"
-            + (f" · {violations_line(s.violations)}" if s.violations else "")
-        )
+        st.caption(measurement_line(s))

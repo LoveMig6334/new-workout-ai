@@ -14,8 +14,12 @@ off a fragment rerun costs ~10-20 ms of GIL, so the browser shows ~26 / ~15 fps
 while the engine keeps its ~28 fps (measured, see
 docs/perf/2026-08-30-streamlit-gc-stall.md "Displayed fps"). The old 0.3 s /
 0.5 s rates were chosen when every rerun carried a 100 ms GC and made the
-"30 fps" camera look like a 3 fps slideshow. The slower panels (skeleton, scoring,
-LLM, voice, timeline) change far less often and keep their own rates.
+"30 fps" camera look like a 3 fps slideshow. The angle panel polls at 4 Hz
+(0.25 s, up from 0.75 s): the engine now measures the tilt on every frame, not
+only during HOLD, and the gauge is the real-time readout of that measurement.
+The remaining panels (skeleton, LLM, voice, timeline) change far less often and
+keep their own rates. The video panels inline each JPEG as a `data:` URL — see
+`webui/components/video.py::jpeg_data_url` for why a media-manager URL blinks.
 
 Sizes come from the ⚙ Setting panel (session_state): `video_h` / `video_w`
 scale panels 1-2 (image height cap + column weight), `panel_h` the chart panels
@@ -79,7 +83,7 @@ def render(engine) -> None:
     def _skeleton() -> None:
         skeleton_panel(engine.snapshot(), height=panel_h)
 
-    @st.fragment(run_every=0.75)
+    @st.fragment(run_every=0.25)
     def _scoring() -> None:
         scoring_panel(engine.snapshot(), height=int(panel_h * 0.8))
 

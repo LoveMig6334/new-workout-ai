@@ -1,3 +1,5 @@
+import base64
+
 from engine.state import CameraStage, PoseStage
 from webui.components.video import camera_caption, pose_caption
 
@@ -35,3 +37,15 @@ def test_pose_caption_reports_confidence_view_and_latency():
 
 def test_pose_caption_warns_on_invalid_framing():
     assert "⚠" in pose_caption(PoseStage(view="side", view_ok=False))
+
+
+def test_frames_are_inlined_as_data_urls_so_no_media_file_can_404_mid_fetch():
+    """Raw bytes to `st.image` go through the MediaFileManager, which deletes
+    the previous frame at the end of every 30 Hz fragment run — the browser's
+    still-in-flight fetch 404s and the panel blinks. A `data:` URL bypasses it."""
+    from webui.components.video import jpeg_data_url
+
+    jpeg = b"\xff\xd8\xff\xe0fake-jpeg-bytes\xff\xd9"
+    url = jpeg_data_url(jpeg)
+    assert url.startswith("data:image/jpeg;base64,")
+    assert base64.b64decode(url.split(",", 1)[1]) == jpeg
