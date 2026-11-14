@@ -1,6 +1,6 @@
 # Tests
 
-Four sections, each runnable on its own with `uv run pytest tests/<section>`.
+Five sections, each runnable on its own with `uv run pytest tests/<section>`.
 
 ## `tests/pipeline/` — shared pose pipeline (138 tests)
 
@@ -100,3 +100,19 @@ uv run pytest -k "not smoke"           # skip everything that loads heavy weight
 ```
 
 `tests/conftest.py` adds `src/` to `sys.path` so imports work as `from analysis.* import ...` without an editable install. `pythonpath = ["src"]` in `pyproject.toml` does the same for `python -m pytest`. Both are intentional; removing one breaks the other invocation.
+
+## `tests/mobile/` — Android thin-client server side (97 tests)
+
+The phone → Mac streaming path (spec: `docs/superpowers/specs/2026-11-09-android-thin-client-design.md`).
+No weights and no phone: the gateway runs on a real socket on an ephemeral
+port and is driven by the `websockets` client or the Python phone simulator.
+
+| File | Module under test |
+|---|---|
+| `test_protocol.py` | `mobile/protocol.py` (24-byte v1 frame header pack/unpack against the hand-assembled golden bytes in `tests/fixtures/mobile_protocol/` — the same fixture the Android JVM tests read; uplink JSON parsing; `state_message` / `event_message` projections, NaN → null) |
+| `test_frames.py` | `camera/frames.py` (shared `rotate_frame` / `letterbox`, re-exported by `camera.ip_webcam`) |
+| `test_pairing.py` | `mobile/pairing.py` (token, pair/USB URLs, request path + token check, QR PNG decodes back to the URL) |
+| `test_gateway.py` | `mobile/gateway.py` (`MobileGateway`: 401/404 handshake, hello rules + 4400 closes, frame → slot → ack, drop-stale overwrite count, client replacement 4409, ping/pong, controls → attached engine, state pushed only on `seq` change, cue-event forwarding without replay, singleton) |
+| `test_capture.py` | `mobile/capture.py` (`StreamCapture`: capture-seam contract — ts stable without new frames, copies, None on timeout/disconnect/stale; header rotation; letterbox; corrupt JPEG skipped; `build_capture("phone")`) |
+| `test_sim.py` | `mobile/sim.py` + `scripts/phone_sim.py` + `python -m mobile` (end to end: frames arrive upright for every rotation, ≥ 25 fps with acks, drop-stale gate, controls/state round trip, late-connecting phone, headless preview snapshot) |
+

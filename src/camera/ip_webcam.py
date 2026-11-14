@@ -18,6 +18,9 @@ import cv2
 import numpy as np
 import requests
 
+from camera.frames import letterbox as _letterbox
+from camera.frames import rotate_frame
+
 _SOI = b"\xff\xd8"  # JPEG Start Of Image
 _EOI = b"\xff\xd9"  # JPEG End Of Image
 
@@ -54,46 +57,6 @@ def _normalize_url(url: str) -> str:
     parts = urlsplit(url)
     path = parts.path if parts.path not in ("", "/") else "/video"
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
-
-
-_ROTATIONS = {
-    0: None,
-    90: cv2.ROTATE_90_CLOCKWISE,
-    180: cv2.ROTATE_180,
-    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
-}
-
-
-def rotate_frame(frame: np.ndarray, degrees: int) -> np.ndarray:
-    """Rotate `frame` clockwise by 0 / 90 / 180 / 270 degrees. A phone held in
-    portrait streams its landscape sensor frame unrotated, so the person arrives
-    lying on their side; 90 puts them upright. Applied *before* letterboxing so
-    the rotated (now portrait) frame is pillarboxed into the pipeline's size."""
-    if degrees not in _ROTATIONS:
-        raise ValueError(f"rotate must be one of {sorted(_ROTATIONS)}, got {degrees}")
-    code = _ROTATIONS[degrees]
-    return frame if code is None else cv2.rotate(frame, code)
-
-
-def _letterbox(frame: np.ndarray, width: int, height: int) -> np.ndarray:
-    """Resize `frame` to exactly (height, width) preserving aspect ratio, padding
-    the remainder with black bars.
-
-    Uses a single uniform scale for both axes, so pose geometry is preserved —
-    `head_lateral_tilt_2d` and the other atan2/ratio measurements are unchanged
-    (a direct, non-uniform resize would distort the angles). Returns the input
-    untouched when it is already the target size.
-    """
-    h, w = frame.shape[:2]
-    if (w, h) == (width, height):
-        return frame
-    scale = min(width / w, height / h)
-    new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
-    resized = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
-    canvas = np.zeros((height, width, 3), dtype=frame.dtype)
-    x0, y0 = (width - new_w) // 2, (height - new_h) // 2
-    canvas[y0 : y0 + new_h, x0 : x0 + new_w] = resized
-    return canvas
 
 
 class IPWebcamCapture:

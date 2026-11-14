@@ -1,0 +1,14 @@
+{
+  "_comment": "Golden v1 frame header. frame_header_v1.bin holds exactly these fields, 24 bytes little-endian. Shared by pytest (tests/mobile/test_protocol.py) and the Android JVM tests (android/app/src/test). Do not regenerate from the implementation.",
+  "magic": "KS",
+  "version": 1,
+  "type": 1,
+  "seq": 16909060,
+  "capture_ts_us": 4822678189205111,
+  "width": 960,
+  "height": 540,
+  "rotation": 270,
+  "flags": 1,
+  "reserved": 0,
+  "size": 24
+}

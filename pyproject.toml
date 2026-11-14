@@ -25,6 +25,8 @@ dependencies = [
     "plotly>=5.24",
     "imageio-ffmpeg>=0.5",
     "pandas>=2.2",
+    "segno>=1.6.6",
+    "websockets>=16",
 ]
 
 [project.optional-dependencies]
