@@ -113,34 +113,59 @@ Deviations from the spec, now written back into it:
 - `build_capture()` gained `port=`; `camera.letterbox` is now public
   (`camera.ip_webcam._letterbox` remains as an alias for existing callers).
 
-## Phase 2 — Engine + dashboard wiring (≈ 1.5 days)
+## Phase 2 — Engine + dashboard wiring ✅ done 2026-11-14
 
-- [ ] **2.1 EngineConfig** — `source="phone"`, `stream_port`,
+- [x] **2.1 EngineConfig** — `source="phone"`, `stream_port`,
       `phone_connect_timeout_s`; `validate()`; `default_deps._capture` passes
       the port. Tests in `tests/engine/test_engine.py`.
-- [ ] **2.2 Wait-for-client load step** — `_load()` polls
+- [x] **2.2 Wait-for-client load step** — `_load()` polls
       `wait_for_client` in ≤ 0.25 s slices, honors `_aborted()`, step detail
       `waiting for phone — scan the QR` → `ok · <device>`; timeout →
       `EngineStartupError` with a hint (same Wi-Fi? try `adb reverse`).
-- [ ] **2.3 Reconnect tolerance** — `_loop()`: reconnectable gap → one
+- [x] **2.3 Reconnect tolerance** — `_loop()`: reconnectable gap → one
       `CAMERA_LOST`, auto-pause, keep looping; frames back → `CAMERA_CONNECTED`,
       stay paused. Non-reconnectable sources unchanged (existing test must still
       pass). Tests with a fake capture that goes silent then resumes.
-- [ ] **2.4 CameraStage fields** — `client`, `pair_url`, `link`; filled from
+- [x] **2.4 CameraStage fields** — `client`, `pair_url`, `link`; filled from
       `cap.status()` when present; `FakeEngine` gains a `phone` mode that
       publishes a pair URL then a fake client.
-- [ ] **2.5 Gateway attach** — `webui/runtime.get_engine` attaches the gateway
+- [x] **2.5 Gateway attach** — `webui/runtime.get_engine` attaches the gateway
       downlink to the new engine when `source=="phone"`; `release_engine()`
       detaches (gateway itself stays up).
-- [ ] **2.6 Dashboard** — Source radio `phone`; panel 1 pairing view (QR via
+- [x] **2.6 Dashboard** — Source radio `phone`; panel 1 pairing view (QR via
       `pairing.qr_png`, URL text, USB hint) while unconnected; link caption when
       connected. Tests in `tests/webui/test_video_panel.py` against `FakeEngine`.
       Check `test_fragment_containers` still passes.
-- [ ] **2.7 Perf check** — `scripts/profile_pipeline.py` gains
+- [x] **2.7 Perf check** — `scripts/profile_pipeline.py` gains
       `--source phone-sim`; record recv+decode+rotate+letterbox ms and engine
       fps in `docs/perf/2026-11-xx-phone-stream.md`.
 - **Exit:** full 4-set routine runs in the dashboard with `phone_sim.py` as the
       camera; pulling the sim mid-hold pauses the routine and resuming works.
+
+**Result (2026-11-14):** exit met on the REAL pipeline with
+`scripts/phone_e2e_check.py` (RTMPose/CoreML, local-mtp 9B, VoxCPM2 muted; the
+"phone" streams a person photo sideways with rotation 90): ▶ from the phone
+started the routine; killing the phone mid-hold was detected in 2.1 s and
+auto-paused (status stayed `running`, hold clock 2.07 → 2.10 s across a 3 s
+outage); the reconnected phone's ▶ resumed it and all 4 sets finished; the phone
+received 463 `state` messages. Engine 28 fps from a 30 fps uplink, RTMPose
+23 ms, server decode 0.64 ms/frame. Numbers: `docs/perf/2026-11-14-phone-stream.md`.
+Suite: 530 tests (525 pass with `-k "not smoke"`).
+
+Deviations from the plan:
+- **Pairing overlaps the model load.** The gateway starts at the camera step
+  (QR shown at once) and the engine waits for the phone only at the *end* of
+  `_load()`, instead of blocking the model load on the phone.
+- **2.7 measured with a new `scripts/phone_e2e_check.py`** (real engine + gateway
+  + simulator, scripted loss/resume) rather than a `--source phone-sim` flag on
+  `profile_pipeline.py`, whose image-loop harness has no engine or routine.
+- The gateway's `overwritten` count now counts only while a consumer is
+  actively reading (the first e2e run reported 720 "drops" that were really the
+  frames that arrived during the cold model load).
+- `CameraStage` also carries `usb_pair_url`; the dashboard caption says
+  "stream lost — routine paused" during a gap (last image kept).
+- `FakeEngine(source="phone")` shows the QR for 3 s, then a fake "Pixel 8 (fake)"
+  connects — rehearse with `WORKOUT_UI_ENGINE=fake`, Camera = phone, ▶ Start.
 
 ## Phase 3 — Android MVP: camera → server (≈ 3 days)
 

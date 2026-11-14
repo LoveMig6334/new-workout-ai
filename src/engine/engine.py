@@ -79,6 +79,8 @@ _KP_FLOOR = 0.3
 _LIFT_INTERVAL_S = 1.0 / 6.0
 _FRAME_PERIOD_S = 1.0 / 30.0
 _JPEG_INTERVAL_S = 1.0 / 30.0  # the camera panel polls at 30 Hz
+_CAMERA_INFO_INTERVAL_S = 0.5
+_PHONE_WAIT_SLICE_S = 0.25
 
 # Fixed Thai cue phrases, pre-synthesized at startup so they play instantly.
 CUE_PHRASES = {
@@ -94,6 +96,7 @@ CUE_PHRASES = {
 }
 
 SUPPORTED_EXERCISES = ("neck_stretch",)
+SUPPORTED_SOURCES = ("webcam", "ip", "phone")
 
 
 class EngineStartupError(RuntimeError):
@@ -113,14 +116,22 @@ _STARTUP_HINTS = {
     "flash` first; `local-mtp status` / `local-mtp logs 9b` show why it failed",
     "tts": "run `uv run python scripts/download_models.py` to fetch "
     "models/voxcpm2/8bit, or switch the Voice selector to `gemini`",
+    "phone": "open the KlaiSen app on the phone and scan the QR on the camera "
+    "panel (phone and Mac on the same Wi-Fi). On a network that blocks devices "
+    "from reaching each other, plug the phone in over USB, run `adb reverse "
+    "tcp:8765 tcp:8765` and pick the app's USB preset instead",
 }
 
 
 @dataclass(frozen=True)
 class EngineConfig:
-    source: str = "webcam"
+    source: str = "webcam"  # webcam | ip (IP Webcam app) | phone (KlaiSen thin client)
     url: Optional[str] = None
     rotate: int = 0  # clockwise degrees applied to ip-webcam frames (0/90/180/270)
+    # source="phone": the mobile gateway's port, and how long the engine waits
+    # (after the models are loaded) for the phone to connect before giving up.
+    stream_port: int = 8765
+    phone_connect_timeout_s: float = 600.0
     width: int = 1280
     height: int = 720
     tts: str = "voxcpm"
@@ -139,6 +150,10 @@ class EngineConfig:
     tts_cue_cache_dir: Optional[Path] = Path("models/tts_cue_cache")
 
     def validate(self) -> "EngineConfig":
+        if self.source not in SUPPORTED_SOURCES:
+            raise ValueError(
+                f"source must be one of {', '.join(SUPPORTED_SOURCES)}, got {self.source!r}"
+            )
         if self.source == "ip" and not self.url:
             raise ValueError(
                 "source 'ip' requires a url (e.g. http://192.168.1.42:8080/video)"
@@ -173,7 +188,12 @@ def default_deps() -> EngineDeps:
         from camera import build_capture
 
         return build_capture(
-            cfg.source, cfg.url, width=cfg.width, height=cfg.height, rotate=cfg.rotate
+            cfg.source,
+            cfg.url,
+            width=cfg.width,
+            height=cfg.height,
+            rotate=cfg.rotate,
+            port=cfg.stream_port,
         )
 
     def _pose2d():
@@ -290,6 +310,12 @@ class PipelineEngine:
         self._llm_stage = LLMStage()
         self._voice_stage = VoiceStage(engine=config.tts)
         self._snap_seq = 0
+        # Camera link state for snapshots. `_camera_info` caches the capture's
+        # optional `status()` (phone source: pairing URLs + link stats), refreshed
+        # at most every _CAMERA_INFO_INTERVAL_S — it is not free to compute.
+        self._camera_connected = False
+        self._camera_info: dict = {}
+        self._camera_info_ts = 0.0
 
     # ---------------------------------------------------------------- public
 
@@ -416,10 +442,18 @@ class PipelineEngine:
             return cap
 
         self._cap = self._stage("camera", _open_camera)
-        self._set_step("camera", "ok", self.config.url or "device 0")
-        self._events.append(
-            EventKind.CAMERA_CONNECTED, STAGE_CAMERA, self.config.source
-        )
+        if self._is_phone_source():
+            # The gateway is listening and the QR is on the camera panel; the
+            # models load while the user pairs. `_wait_for_phone()` at the end
+            # of `_load` is the gate (and flips this step to ok).
+            self._set_step("camera", "loading", "waiting for phone — scan the QR")
+            self._refresh_camera_info(force=True)
+        else:
+            self._set_step("camera", "ok", self.config.url or "device 0")
+            self._camera_connected = True
+            self._events.append(
+                EventKind.CAMERA_CONNECTED, STAGE_CAMERA, self.config.source
+            )
         self._publish_idle()
         if self._aborted():
             return
@@ -508,9 +542,83 @@ class PipelineEngine:
         gc.collect()
         gc.freeze()
 
+        if self._is_phone_source() and not self._wait_for_phone():
+            return  # stop() arrived while waiting
+
         self._status = "ready"
         self._events.append(EventKind.MODEL_LOADED, STAGE_SYSTEM, "all models ready")
         self._publish_idle()
+
+    # ----------------------------------------------------------- phone source
+
+    def _is_phone_source(self) -> bool:
+        """A capture that can wait for its client (the Android thin client's
+        `StreamCapture`). Duck-typed so tests can fake it."""
+        return callable(getattr(self._cap, "wait_for_client", None))
+
+    def _refresh_camera_info(self, force: bool = False) -> None:
+        status_fn = getattr(self._cap, "status", None)
+        if not callable(status_fn):
+            return
+        now = time.monotonic()
+        if not force and now - self._camera_info_ts < _CAMERA_INFO_INTERVAL_S:
+            return
+        try:
+            self._camera_info = dict(status_fn())
+        except Exception:  # pragma: no cover - diagnostics must never kill the loop
+            return
+        self._camera_info_ts = now
+
+    def _camera_fields(self) -> dict:
+        """CameraStage fields that come from the capture's `status()`."""
+        info = self._camera_info
+        if not info:
+            return {}
+        return {
+            "client": info.get("device"),
+            "pair_url": info.get("pair_url"),
+            "usb_pair_url": info.get("usb_pair_url"),
+            "link": {
+                k: info.get(k)
+                for k in (
+                    "uplink_fps",
+                    "kbps",
+                    "rtt_ms",
+                    "overwritten",
+                    "last_frame_age_s",
+                )
+            },
+        }
+
+    def _on_phone_connected(self) -> None:
+        self._camera_connected = True
+        self._refresh_camera_info(force=True)
+        device = self._camera_info.get("device") or "phone"
+        self._set_step("camera", "ok", f"phone · {device}")
+        self._events.append(
+            EventKind.CAMERA_CONNECTED, STAGE_CAMERA, f"phone · {device}"
+        )
+
+    def _wait_for_phone(self) -> bool:
+        """Block (in short slices, so stop() stays prompt) until the phone has
+        connected. False if stopped meanwhile; EngineStartupError on timeout."""
+        timeout = self.config.phone_connect_timeout_s
+        deadline = time.monotonic() + timeout
+        while not self._cap.wait_for_client(_PHONE_WAIT_SLICE_S):
+            if self._aborted():
+                return False
+            self._refresh_camera_info()
+            self._publish_idle()
+            if time.monotonic() >= deadline:
+                msg = f"no phone connected within {timeout:.0f} s"
+                self._set_step("camera", "failed", msg)
+                self._publish_idle()
+                raise EngineStartupError(
+                    f"camera failed to load: {msg}. Hint: {_STARTUP_HINTS['phone']}"
+                )
+        if not self._camera_connected:
+            self._on_phone_connected()
+        return True
 
     def _on_llm_result(self, payload, text: str, latency_ms: float) -> None:
         kind = "summary" if isinstance(payload, HoldAnalysis) else "live"
@@ -626,18 +734,59 @@ class PipelineEngine:
         t0: Optional[float] = None
         paused_total = 0.0  # wall-clock seconds spent paused so far
         pause_started: Optional[float] = None
+        reconnectable = bool(getattr(self._cap, "reconnectable", False))
+        camera_lost = False
+        last_iter_now = time.monotonic()  # last loop pass that had a frame
 
         while self._running:
             read = self._cap.read_latest_with_ts(timeout=2.0)
             now = time.monotonic()
             if read is None:
+                if not reconnectable:
+                    self._events.append(
+                        EventKind.CAMERA_LOST, STAGE_CAMERA, "no frame for 2s"
+                    )
+                    self._camera_connected = False
+                    self._status = "error"
+                    self._error = "camera stopped delivering frames"
+                    self._publish_idle()
+                    return
+                # Phone dropped / froze: survivable. Pause the routine (if it is
+                # under way) and keep waiting for frames.
+                if not camera_lost:
+                    camera_lost = True
+                    self._camera_connected = False
+                    routine_live = fsm.phase not in (
+                        RoutinePhase.SETUP,
+                        RoutinePhase.SUMMARY,
+                        RoutinePhase.DONE,
+                    )
+                    if routine_live and not self._paused:
+                        self._paused = True
+                        if pause_started is None:
+                            # Rewind to the last frame: the seconds spent
+                            # detecting the gap must not count as routine time.
+                            pause_started = last_iter_now
+                    self._events.append(
+                        EventKind.CAMERA_LOST,
+                        STAGE_CAMERA,
+                        "phone stream lost — routine paused"
+                        if routine_live
+                        else "phone stream lost",
+                    )
+                self._refresh_camera_info()
+                self._publish_gap()
+                continue
+            if camera_lost:
+                camera_lost = False
+                self._camera_connected = True
+                self._refresh_camera_info(force=True)
                 self._events.append(
-                    EventKind.CAMERA_LOST, STAGE_CAMERA, "no frame for 2s"
+                    EventKind.CAMERA_CONNECTED,
+                    STAGE_CAMERA,
+                    "phone stream back — press ▶ to resume",
                 )
-                self._status = "error"
-                self._error = "camera stopped delivering frames"
-                self._publish_idle()
-                return
+            last_iter_now = now
             frame, frame_ts = read
 
             if frame_ts != last_processed_ts:
@@ -1006,11 +1155,19 @@ class PipelineEngine:
 
     def _publish_idle(self) -> None:
         """Publish a snapshot outside the frame loop (loading / error / finish)."""
+        camera = replace(
+            self._snapshot.camera,
+            source=self.config.source,
+            url=self.config.url,
+            connected=self._camera_connected,
+            **self._camera_fields(),
+        )
         with self._lock:
             self._snap_seq += 1
             self._snapshot = replace(
                 self._snapshot,
                 status=self._status,
+                camera=camera,
                 loading=tuple(self._load_steps),
                 error=self._error,
                 llm=self._llm_stage,
@@ -1019,7 +1176,31 @@ class PipelineEngine:
                 seq=self._snap_seq,
             )
 
+    def _publish_gap(self) -> None:
+        """Publish while a reconnectable source has no frames: the camera shows
+        disconnected (fps 0, last image kept) and the routine shows paused."""
+        snap = self._snapshot
+        camera = replace(
+            snap.camera,
+            connected=False,
+            fps=0.0,
+            **self._camera_fields(),
+        )
+        with self._lock:
+            self._snap_seq += 1
+            self._snapshot = replace(
+                snap,
+                camera=camera,
+                routine=replace(snap.routine, paused=self._paused),
+                llm=self._llm_stage,
+                voice=self._voice_stage,
+                last_event_seq=self._events.last_seq(),
+                seq=self._snap_seq,
+            )
+
     def _publish(self, **kw) -> None:
+        if self._camera_info:
+            self._refresh_camera_info()
         fsm = kw["fsm"]
         frame = kw["frame"]
         side = fsm.current_side
@@ -1047,6 +1228,7 @@ class PipelineEngine:
                     fps=float(kw["fps"]),
                     frame_seq=kw["frame_seq"],
                     jpeg=kw["cam_jpeg"],
+                    **self._camera_fields(),
                 ),
                 pose=PoseStage(
                     ok=kw["pose_ready"],

@@ -91,9 +91,14 @@ class FakeEngine:
         config: Optional[EngineConfig] = None,
         clock: Callable[[], float] = time.monotonic,
         runs_dir: Optional[Path | str] = None,
+        phone_connect_after_s: float = 3.0,
     ):
         self.config = config or EngineConfig()
         self._clock = clock
+        # source="phone": show the pairing QR for this long, then a fake phone
+        # "connects" — lets the dashboard's pairing flow be rehearsed.
+        self._phone_connect_after_s = phone_connect_after_s
+        self._started_at: Optional[float] = None
         # Explicit runs_dir > config.runs_dir if the caller set one > a temp dir.
         # We never default to the repo's ./runs so a `WORKOUT_UI_ENGINE=fake`
         # rehearsal leaves no `runs/fake-session/` behind. Created in start().
@@ -118,7 +123,35 @@ class FakeEngine:
 
     def start(self) -> None:
         self._ensure_session()
+        self._started_at = self._clock()
         self._status = "ready"
+
+    def _phone_waiting(self) -> bool:
+        if self.config.source != "phone" or self._started_at is None:
+            return False
+        return self._clock() - self._started_at < self._phone_connect_after_s
+
+    def _camera_link(self) -> dict:
+        """Pairing + link fields of CameraStage for source="phone"."""
+        if self.config.source != "phone":
+            return {"source": "fake"}
+        token = "f" * 32
+        waiting = self._phone_waiting()
+        return {
+            "source": "phone",
+            "client": None if waiting else "Pixel 8 (fake)",
+            "pair_url": f"ws://192.168.0.10:{self.config.stream_port}/v1/stream?token={token}",
+            "usb_pair_url": f"ws://127.0.0.1:{self.config.stream_port}/v1/stream?token={token}",
+            "link": {}
+            if waiting
+            else {
+                "uplink_fps": 30.0,
+                "kbps": 2600.0,
+                "rtt_ms": 9.0,
+                "overwritten": 0,
+                "last_frame_age_s": 0.02,
+            },
+        }
 
     def begin_routine(self) -> None:
         self._t0 = self._clock()
@@ -198,22 +231,31 @@ class FakeEngine:
             else (RuleViolation("head_lateral_tilt", 0.45, "เอียงศีรษะเพิ่มอีกนิด"),)
         )
 
+        waiting = self._phone_waiting()
+        loading = tuple(
+            LoadStep(n, "skipped" if n == "pose3d" else "ok", "fake")
+            for n in _LOAD_NAMES
+        )
+        if waiting:  # mirror the real engine: models done, camera step waits
+            loading = tuple(
+                LoadStep(st.name, "loading", "waiting for phone — scan the QR")
+                if st.name == "camera"
+                else st
+                for st in loading
+            )
         return EngineSnapshot(
-            status=self._status,
-            loading=tuple(
-                LoadStep(n, "skipped" if n == "pose3d" else "ok", "fake")
-                for n in _LOAD_NAMES
-            ),
+            status="loading" if waiting and self._status == "ready" else self._status,
+            loading=loading,
             error=None,
             elapsed_s=elapsed,
             camera=CameraStage(
-                source="fake",
-                connected=True,
+                connected=not waiting,
                 frame_w=frame.shape[1],
                 frame_h=frame.shape[0],
-                fps=30.0,
-                frame_seq=self._seq,
-                jpeg=to_jpeg(frame, self.config.jpeg_max_width),
+                fps=0.0 if waiting else 30.0,
+                frame_seq=0 if waiting else self._seq,
+                jpeg=None if waiting else to_jpeg(frame, self.config.jpeg_max_width),
+                **self._camera_link(),
             ),
             pose=PoseStage(
                 ok=True,

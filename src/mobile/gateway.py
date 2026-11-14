@@ -66,6 +66,9 @@ CLOSE_PROTOCOL_ERROR = 4400
 CLOSE_REPLACED = 4409
 
 _CONTROL_METHODS = {"start": "begin_routine", "pause": "pause", "resume": "resume"}
+# A consumer that read a frame within this window counts as "active": only then
+# is an overwritten, never-read frame a real drop.
+_CONSUMER_ACTIVE_S = 1.0
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,7 @@ class MobileGateway:
         self._recv_seq = 0
         self._delivered_seq = 0
         self._delivered_capture_ts_us: Optional[int] = None
+        self._last_delivery_ts = float("-inf")
         self._frames_total = 0
         self._bytes_total = 0
         self._overwritten = 0
@@ -379,8 +383,15 @@ class MobileGateway:
         with self._cond:
             if self._client is None or self._client.id != client_id:
                 return  # a replaced connection still draining
-            if self._latest is not None and self._latest.recv_seq > self._delivered_seq:
-                self._overwritten += 1  # the engine never read the previous frame
+            if (
+                self._latest is not None
+                and self._latest.recv_seq > self._delivered_seq
+                and now - self._last_delivery_ts < _CONSUMER_ACTIVE_S
+            ):
+                # A frame the (active) engine never got to read. Frames that
+                # pile up while nothing reads — e.g. during the model load —
+                # are not drops and are not counted.
+                self._overwritten += 1
             self._recv_seq += 1
             self._latest = UplinkFrame(header, jpeg, now, self._recv_seq, client_id)
             self._frames_total += 1
@@ -483,6 +494,7 @@ class MobileGateway:
         with self._cond:
             self._delivered_seq = max(self._delivered_seq, frame.recv_seq)
             self._delivered_capture_ts_us = frame.header.capture_ts_us
+            self._last_delivery_ts = time.monotonic()
 
     def wait_for_client(
         self, timeout: float, abort: Optional[Callable[[], bool]] = None
@@ -552,6 +564,12 @@ def get_gateway(port: int = DEFAULT_PORT) -> MobileGateway:
             gw.close()
         _GATEWAY = MobileGateway(port).start()
         return _GATEWAY
+
+
+def current_gateway() -> Optional[MobileGateway]:
+    """The running singleton, or None — never creates one (for detach paths)."""
+    with _GATEWAY_LOCK:
+        return _GATEWAY if _GATEWAY is not None and _GATEWAY.running else None
 
 
 def shutdown_gateway() -> None:

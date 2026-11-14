@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 from urllib.parse import urlparse
 
 import streamlit as st
@@ -36,13 +37,71 @@ def jpeg_data_url(jpeg: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
 
 
+@functools.lru_cache(maxsize=8)
+def qr_data_url(url: str) -> str:
+    """The pairing QR as an inline PNG `data:` URL. Cached: the camera fragment
+    reruns at 30 Hz and the URL only changes when the gateway restarts."""
+    from mobile.pairing import qr_png  # segno only — no OpenCV in the UI
+
+    return "data:image/png;base64," + base64.b64encode(qr_png(url, scale=5)).decode()
+
+
+def _port_of(url: str) -> int | None:
+    try:
+        return urlparse(url).port
+    except ValueError:
+        return None
+
+
+def link_summary(link: dict) -> str:
+    """'2.6 Mbit/s · rtt 12 ms · 3 dropped' from CameraStage.link."""
+    if not link:
+        return ""
+    parts = []
+    if link.get("kbps") is not None:
+        parts.append(f"{link['kbps'] / 1000:.1f} Mbit/s")
+    if link.get("rtt_ms"):
+        parts.append(f"rtt {link['rtt_ms']:.0f} ms")
+    if link.get("overwritten"):
+        parts.append(f"{link['overwritten']} dropped")
+    return " · ".join(parts)
+
+
 def camera_caption(cam: CameraStage) -> str:
+    if cam.source == "phone":
+        return phone_caption(cam)
     if not cam.connected:
         return "disconnected — check the camera or the IP Webcam URL"
     where = cam.source
     if cam.source == "ip" and cam.url:
         where = f"ip · {urlparse(cam.url).hostname}"
     return f"{where} · {cam.frame_w}×{cam.frame_h} · {cam.fps:.0f} fps"
+
+
+def phone_caption(cam: CameraStage) -> str:
+    if not cam.connected:
+        if cam.client is None and cam.frame_seq == 0:
+            return "waiting for the phone — scan the QR with the KlaiSen app"
+        return "phone stream lost — routine paused; reopen the app or check Wi-Fi/USB"
+    head = f"phone · {cam.client or 'connected'} · {cam.frame_w}×{cam.frame_h} · {cam.fps:.0f} fps"
+    link = link_summary(cam.link)
+    return f"{head} · {link}" if link else head
+
+
+def phone_pairing_view(cam: CameraStage) -> None:
+    """QR + URLs, shown in place of the video until the phone streams."""
+    if not cam.pair_url:
+        st.info("Starting the phone gateway…")
+        return
+    st.image(qr_data_url(cam.pair_url), width=200)
+    st.markdown("**Scan with the KlaiSen app** — same Wi-Fi as this Mac")
+    st.code(cam.pair_url, language=None)
+    if cam.usb_pair_url:
+        port = _port_of(cam.usb_pair_url) or 8765
+        st.caption(
+            f"Wi-Fi blocked? USB: `adb reverse tcp:{port} tcp:{port}` "
+            f"then the app's USB preset ({cam.usb_pair_url.split('?')[0]})"
+        )
 
 
 def pose_caption(pose: PoseStage) -> str:
@@ -67,7 +126,9 @@ def camera_panel(snapshot) -> None:
         "ok" if cam.connected else "warn",
         f"{cam.fps:.0f} fps",
     ):
-        if cam.jpeg:
+        if cam.source == "phone" and not cam.connected and cam.frame_seq == 0:
+            phone_pairing_view(cam)  # never streamed yet: show how to pair
+        elif cam.jpeg:
             st.image(jpeg_data_url(cam.jpeg), width="stretch")
         else:
             st.info(_PLACEHOLDER)

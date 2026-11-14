@@ -139,17 +139,20 @@ Rules (extend the CLAUDE.md module split):
 
 1. `EngineConfig`: `source ∈ {"webcam","ip","phone"}`, `stream_port: int = 8765`,
    `phone_connect_timeout_s: float = 600`. `rotate` is ignored for `phone`.
-2. `_load()` camera stage for `phone`: start capture, set the step to
-   `loading · waiting for phone — scan the QR` and poll
-   `cap.wait_for_client(…)` in short slices so `_aborted()` still works; then
-   `ok · <device model>`.
+2. `_load()` camera stage for `phone`: start capture (the gateway listens, the
+   QR is on the dashboard) and leave the step at `loading · waiting for phone —
+   scan the QR` while pose/LLM/TTS load; at the **end** of `_load()` poll
+   `cap.wait_for_client(…)` in 0.25 s slices (so `_aborted()` still works) until
+   the phone is there, then `ok · phone · <device>`. Pairing overlaps the model
+   load instead of delaying it.
 3. `_loop()` gap handling: if `getattr(cap, "reconnectable", False)` and no
    frame for 2 s → emit `CAMERA_LOST` once, **auto-pause** the routine clock
    (existing `pause()` path), keep looping; on the first new frame →
    `CAMERA_CONNECTED`, stay paused until ▶ (phone or dashboard). Non-reconnectable
    sources keep today's fatal behavior.
 4. `CameraStage` gains `client: str | None`, `pair_url: str | None`,
-   `link: dict` (fps/kbps/rtt) filled from `cap.status()` when present.
+   `usb_pair_url: str | None`, `link: dict` (uplink_fps/kbps/rtt_ms/overwritten/
+   last_frame_age_s) filled from `cap.status()` (refreshed ≤ 2×/s).
    `FakeEngine` mirrors the new fields.
 
 ### Dashboard changes

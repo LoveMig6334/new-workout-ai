@@ -187,3 +187,38 @@ def test_pause_freezes_the_synthetic_routine_and_resume_shifts_t0(tmp_path):
     assert abs(resumed.routine.hold_elapsed_s - before.routine.hold_elapsed_s) < 1e-6
     clock.advance(1.0)
     assert engine.snapshot().routine.hold_elapsed_s > before.routine.hold_elapsed_s
+
+
+def test_phone_mode_shows_pairing_then_a_fake_client():
+    from engine.engine import EngineConfig
+    from engine.fake import FakeEngine
+
+    clock = {"t": 100.0}
+    eng = FakeEngine(
+        config=EngineConfig(source="phone"),
+        clock=lambda: clock["t"],
+        phone_connect_after_s=3.0,
+    )
+    eng.start()
+    snap = eng.snapshot()
+    assert snap.status == "loading"
+    assert snap.camera.source == "phone" and snap.camera.connected is False
+    assert snap.camera.pair_url.startswith("ws://") and snap.camera.jpeg is None
+    cam_step = next(s for s in snap.loading if s.name == "camera")
+    assert cam_step.status == "loading" and "waiting for phone" in cam_step.detail
+
+    clock["t"] += 3.5
+    snap = eng.snapshot()
+    assert snap.status == "ready"
+    assert snap.camera.connected and snap.camera.client == "Pixel 8 (fake)"
+    assert snap.camera.link["uplink_fps"] == 30.0 and snap.camera.jpeg
+
+
+def test_default_mode_is_unchanged_by_phone_support():
+    from engine.fake import FakeEngine
+
+    eng = FakeEngine()
+    eng.start()
+    snap = eng.snapshot()
+    assert snap.status == "ready" and snap.camera.source == "fake"
+    assert snap.camera.pair_url is None and snap.camera.connected

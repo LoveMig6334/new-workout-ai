@@ -160,15 +160,30 @@ def test_newer_frame_overwrites_unread_one(gw):
     try:
         ws.send(_frame(1))
         _recv(ws, "ack")
+        gw.note_delivered(gw.latest())  # the engine is reading
         ws.send(_frame(2))
         _recv(ws, "ack")
-        assert gw.latest().header.seq == 2
-        assert gw.stats()["overwritten"] == 1  # frame 1 was never read
-        gw.note_delivered(gw.latest())
         ws.send(_frame(3))
         _recv(ws, "ack")
-        assert gw.stats()["overwritten"] == 1  # frame 2 was read: not a drop
-        assert gw.stats()["frames"] == 3
+        assert gw.latest().header.seq == 3
+        assert gw.stats()["overwritten"] == 1  # frame 2 was never read
+        gw.note_delivered(gw.latest())
+        ws.send(_frame(4))
+        _recv(ws, "ack")
+        assert gw.stats()["overwritten"] == 1  # frame 3 was read: not a drop
+        assert gw.stats()["frames"] == 4
+    finally:
+        ws.close()
+
+
+def test_frames_piling_up_with_no_reader_are_not_drops(gw):
+    ws = _open(gw)
+    try:
+        for i in range(5):  # e.g. the engine is still loading its models
+            ws.send(_frame(i + 1))
+            _recv(ws, "ack")
+        assert gw.stats()["overwritten"] == 0
+        assert gw.latest().header.seq == 5
     finally:
         ws.close()
 

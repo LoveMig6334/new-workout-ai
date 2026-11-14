@@ -49,3 +49,52 @@ def test_frames_are_inlined_as_data_urls_so_no_media_file_can_404_mid_fetch():
     url = jpeg_data_url(jpeg)
     assert url.startswith("data:image/jpeg;base64,")
     assert base64.b64decode(url.split(",", 1)[1]) == jpeg
+
+
+# ── source="phone" (Android thin client) ───────────────────────────────────────
+
+_PAIR = "ws://192.168.0.10:8765/v1/stream?token=" + "f" * 32
+
+
+def test_phone_caption_while_waiting_lost_and_streaming():
+    waiting = CameraStage(source="phone", connected=False, pair_url=_PAIR)
+    assert "scan the QR" in camera_caption(waiting)
+
+    lost = CameraStage(source="phone", connected=False, client="Pixel 8", frame_seq=40)
+    assert "lost" in camera_caption(lost) and "paused" in camera_caption(lost)
+
+    live = CameraStage(
+        source="phone",
+        connected=True,
+        client="Pixel 8",
+        frame_w=1280,
+        frame_h=720,
+        fps=29.7,
+        link={"kbps": 2600.0, "rtt_ms": 12.4, "overwritten": 3},
+    )
+    cap = camera_caption(live)
+    assert "Pixel 8" in cap and "1280×720" in cap and "30 fps" in cap
+    assert "2.6 Mbit/s" in cap and "rtt 12 ms" in cap and "3 dropped" in cap
+
+
+def test_link_summary_omits_missing_fields():
+    from webui.components.video import link_summary
+
+    assert link_summary({}) == ""
+    assert (
+        link_summary({"kbps": 1000.0, "rtt_ms": None, "overwritten": 0}) == "1.0 Mbit/s"
+    )
+
+
+def test_qr_data_url_encodes_the_pair_url():
+    import cv2
+    import numpy as np
+
+    from webui.components.video import qr_data_url
+
+    url = qr_data_url(_PAIR)
+    assert url.startswith("data:image/png;base64,")
+    png = base64.b64decode(url.split(",", 1)[1])
+    img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert cv2.QRCodeDetector().detectAndDecode(img)[0] == _PAIR
+    assert qr_data_url(_PAIR) is url  # cached across 30 Hz reruns

@@ -39,6 +39,13 @@ class CameraStage:
     fps: float = 0.0
     frame_seq: int = 0
     jpeg: Optional[bytes] = None
+    # source="phone" only (from StreamCapture.status()): the connected device,
+    # the Wi-Fi / USB pair URLs the dashboard renders as a QR, and link stats
+    # (uplink_fps, kbps, rtt_ms, overwritten, last_frame_age_s).
+    client: Optional[str] = None
+    pair_url: Optional[str] = None
+    usb_pair_url: Optional[str] = None
+    link: dict = field(default_factory=dict)
 
 
 # eq=False: the ndarray fields would make the generated __eq__/__hash__ raise

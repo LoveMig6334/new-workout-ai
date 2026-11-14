@@ -7,6 +7,7 @@ it, so Streamlit's reruns never reload 6 GB of weights. Set
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -15,6 +16,8 @@ import streamlit as st
 from engine.engine import EngineConfig, PipelineEngine
 from webui.format import fmt_clock, status_pill
 from webui.nav import SETTINGS_DEFAULTS
+
+log = logging.getLogger(__name__)
 
 ENGINE_ENV = "WORKOUT_UI_ENGINE"
 RUNS_DIR_ENV = "WORKOUT_RUNS_DIR"
@@ -81,7 +84,35 @@ def get_engine(kind: str, runs_dir: str):
         engine = PipelineEngine(cfg)
     engine.start()
     _live_engines.append(engine)
+    if cfg.source == "phone":
+        attach_phone_gateway(engine, cfg.stream_port)
     return engine
+
+
+def attach_phone_gateway(engine, port: int) -> bool:
+    """Point the mobile gateway's downlink + controls at `engine`, so the phone
+    sees the routine state and its ▶/⏸ drive this engine. The gateway is a
+    process singleton that outlives engines (the phone stays connected across
+    Stop → Start). Never raises: if the port cannot be bound, the engine's own
+    camera load step reports the actionable error."""
+    try:
+        from mobile.gateway import get_gateway
+
+        get_gateway(port).attach(engine.snapshot, engine.events_since, engine)
+    except Exception as exc:  # pragma: no cover - port clash; engine reports it
+        log.warning("mobile gateway not attached: %s", exc)
+        return False
+    return True
+
+
+def detach_phone_gateway() -> None:
+    """Stop pushing state from a released engine. Leaves the socket — and the
+    phone's connection — up; never starts a gateway just to detach it."""
+    from mobile.gateway import current_gateway
+
+    gw = current_gateway()
+    if gw is not None:
+        gw.detach()
 
 
 def init_state() -> None:
@@ -117,6 +148,7 @@ def release_engine() -> None:
     the live engine entirely (browser reload), and trusting it there leaves a
     running engine orphaned instead of stopped."""
     st.session_state["engine"] = None
+    detach_phone_gateway()
     while _live_engines:
         _live_engines.pop().stop()
     get_engine.clear()
@@ -132,9 +164,10 @@ def render_control_bar():
     with cols[2]:
         st.selectbox(
             "Camera",
-            options=["webcam", "ip"],
+            options=["webcam", "ip", "phone"],
             key="source",
-            help="webcam = this laptop; ip = phone running the IP Webcam app",
+            help="webcam = this laptop; ip = phone running the IP Webcam app; "
+            "phone = the KlaiSen app (scan the QR on the camera panel)",
         )
     with cols[3]:
         st.text_input(

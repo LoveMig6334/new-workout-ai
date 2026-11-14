@@ -35,7 +35,7 @@ The active launcher mode. Owns the plug-in exercise architecture, per-user calib
 | `test_prompt_th.py` | `feedback/prompt_th.py` hold builders (`build_live_prompt`, `build_hold_summary_prompt`) |
 | `test_exercise_pipeline_smoke.py` | End-to-end: image → Pose2D → Pose3D → `NeckStretchLeft.measure` → `score_frame` (gated on RTMPose weights + `tests/fixtures/neck_stretch_left.jpg`) |
 
-## `tests/engine/` — headless pipeline engine (81 tests)
+## `tests/engine/` — headless pipeline engine (92 tests)
 
 `PipelineEngine` (`src/engine/engine.py`) is `src/app.py`'s old loop with every
 OpenCV GUI call removed and every piece of state published instead of drawn —
@@ -54,8 +54,9 @@ deps, so no weights are needed anywhere in this section.
 | `test_timeline.py` | `engine/timeline.py` (`plan_timeline`: routine segment offsets/durations) |
 | `test_fake.py` | `engine/fake.py` (`FakeEngine`: same `PipelineEngine` surface, no weights, for UI rehearsal/tests) |
 | `test_engine.py` | `engine/engine.py` (`PipelineEngine` end-to-end against fake deps: load steps, routine loop, events, snapshots) |
+| `test_engine_phone.py` | `engine/engine.py` with `source="phone"` (models load while the camera step waits for the phone, pairing URLs in `CameraStage`, connect timeout → actionable error, prompt stop while waiting, phone gap mid-hold → `CAMERA_LOST` + auto-pause with the routine clock frozen → reconnect → resume finishes; no pause before the routine; link stats) |
 
-## `tests/webui/` — Streamlit dashboard (89 tests)
+## `tests/webui/` — Streamlit dashboard (101 tests)
 
 The consumer side: `main.py` launches `src/webui/app.py`, which polls a
 `PipelineEngine` (or `FakeEngine`, via `WORKOUT_UI_ENGINE=fake`) through
@@ -77,6 +78,7 @@ weights or a real camera.
 | `test_timeline_transport.py` | `webui/components/timeline.py` (▶ Play / ⏸ Pause label + `on_play_pause` → `begin_routine` / `pause` / `resume`) |
 | `test_audio_panel.py` | `webui/components/audio_panel.py` (voice clip label formatting) |
 | `test_preflight.py` | `scripts/demo_check.py` (`preflight` rows, `format_rows` pass/fail rendering) |
+| `test_phone_source.py` | `webui/runtime.py` + camera panel for `source="phone"` (picker option disables the IP inputs, Start shows the pairing view and attaches the gateway, webcam never touches it, real attach/detach) |
 | `test_fragment_containers.py` | every `run_every` fragment is the only child of a main-owned container (regression guard for the dashboard freeze) |
 
 ## Shared fixtures
@@ -101,7 +103,7 @@ uv run pytest -k "not smoke"           # skip everything that loads heavy weight
 
 `tests/conftest.py` adds `src/` to `sys.path` so imports work as `from analysis.* import ...` without an editable install. `pythonpath = ["src"]` in `pyproject.toml` does the same for `python -m pytest`. Both are intentional; removing one breaks the other invocation.
 
-## `tests/mobile/` — Android thin-client server side (97 tests)
+## `tests/mobile/` — Android thin-client server side (98 tests)
 
 The phone → Mac streaming path (spec: `docs/superpowers/specs/2026-11-09-android-thin-client-design.md`).
 No weights and no phone: the gateway runs on a real socket on an ephemeral
