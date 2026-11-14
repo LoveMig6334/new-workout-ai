@@ -167,25 +167,25 @@ Deviations from the plan:
 - `FakeEngine(source="phone")` shows the QR for 3 s, then a fake "Pixel 8 (fake)"
   connects — rehearse with `WORKOUT_UI_ENGINE=fake`, Camera = phone, ▶ Start.
 
-## Phase 3 — Android MVP: camera → server (≈ 3 days)
+## Phase 3 — Android MVP: camera → server (3.1–3.5 ✅ 2026-11-14; 3.6 waiting for the phone)
 
-- [ ] **3.1 Project skeleton** — `android/` Gradle project (Kotlin, Compose,
+- [x] **3.1 Project skeleton** — `android/` Gradle project (Kotlin, Compose,
       version catalog, minSdk 26, current targetSdk), package `ai.klaisen.client`,
       debug-only `network_security_config.xml` allowing cleartext. Add
       `android/.gitignore` (`.gradle/`, `build/`, `local.properties`, `*.apk`).
-- [ ] **3.2 Protocol.kt** — `FrameHeader` (`ByteBuffer.order(LITTLE_ENDIAN)`),
+- [x] **3.2 Protocol.kt** — `FrameHeader` (`ByteBuffer.order(LITTLE_ENDIAN)`),
       `@Serializable` messages. JVM unit test reads the shared golden fixture
       (`../tests/fixtures/mobile_protocol/`) — same bytes as pytest.
-- [ ] **3.3 CameraController + FrameEncoder** — CameraX Preview +
+- [x] **3.3 CameraController + FrameEncoder** — CameraX Preview +
       ImageAnalysis (KEEP_ONLY_LATEST, YUV_420_888, 960×540, fps cap via
       `Camera2Interop` AE target range); NV21 conversion with reused buffers,
       handling row/pixel stride; `rotationDegrees` → header; never mirror.
       Unit test the stride-aware NV21 packer on synthetic planes.
-- [ ] **3.4 StreamClient** — OkHttp WebSocket; `hello` → wait `welcome`;
+- [x] **3.4 StreamClient** — OkHttp WebSocket; `hello` → wait `welcome`;
       drop-stale gate (`queueSize()` threshold); ack-based RTT; ping 1 Hz;
       reconnect with exponential backoff (0.5 → 8 s); exposes
       `StateFlow<LinkState>`. Unit test the gate + backoff with a fake socket.
-- [ ] **3.5 UI** — ConnectScreen (Google Code Scanner QR, manual URL, "USB"
+- [x] **3.5 UI** — ConnectScreen (Google Code Scanner QR, manual URL, "USB"
       preset `ws://127.0.0.1:8765`, recent servers in DataStore), StreamScreen
       (full-bleed preview, connection pill with fps/kbps/rtt), Settings sheet.
       Camera permission flow. Keep-screen-on.
@@ -193,6 +193,36 @@ Deviations from the plan:
       routine from the phone; then same over Wi-Fi via QR.
 - **Exit:** a real routine scored from the phone camera, ≥ 25 fps at the engine,
       both USB and Wi-Fi paths; the IP Webcam app is no longer needed.
+
+**Progress (2026-11-14):** `android/` builds (`./gradlew assembleDebug`, no
+warnings); 25 JVM unit tests pass (`ProtocolTest` reads the same golden header
+bytes as pytest, `Nv21Test` covers padded rows / interleaved chroma / luma pixel
+stride, `LinkLogicTest` covers the send gate, backoff, fps throttle, close
+policy, link stats and pairing-URL parsing). On the Android 16 emulator
+(emulated back camera) over `adb reverse` to `python -m mobile`: the app streams
+28–31 fps at ~5.5 Mbit/s, frames arrive **upright** (portrait UI, physical
+rotation in the header), colours match the preview once auto-exposure settles
+(the very first frame is pale — AE warm-up, not a conversion bug), and after the
+server restarts the app reconnects on its own and resumes streaming.
+**3.6 is open:** the test phone (Xiaomi 13T Pro) is on USB but not yet visible
+to adb — USB debugging + "Install via USB" need enabling on the phone.
+
+Deviations from the plan:
+- **fps cap = software throttle** before encoding (`FpsThrottle`), not a
+  Camera2Interop AE range — the interop API is experimental and fixed ranges
+  like 24–24 are not supported on every device.
+- **USB = a toggle, not a fixed preset**: the pairing token changes per gateway
+  start, so the app scans the QR once and the toggle rewrites the host to
+  127.0.0.1 (keeping port + token).
+- **No app-level 1 Hz ping**: RTT comes from frame acks; liveness from the
+  server's 2 s pings plus OkHttp's 5 s `pingInterval`.
+- **Debug launch extra** for scripted checks:
+  `adb shell am start -n ai.klaisen.client/.MainActivity --es pair_url ws://…`
+  (only when the camera permission is already granted).
+- UI locked to portrait; the stream still follows the phone's physical
+  orientation (`OrientationEventListener` → `ImageAnalysis.targetRotation`).
+- Cleartext `ws://` only in the debug build (`src/debug/` manifest overlay +
+  network-security config), as the spec says.
 
 ## Phase 4 — Thin-client HUD (≈ 2 days)
 

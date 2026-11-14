@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- The gateway is addressed by LAN IP (from the QR) or 127.0.0.1 (adb
+         reverse); IP ranges cannot be expressed per-domain, so debug allows
+         cleartext globally. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

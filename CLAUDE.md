@@ -59,6 +59,11 @@ uv run python -m camera --url http://<phone-ip>:8080/video --rotate 270  # stand
 uv run python -m mobile --token demo          # Android thin-client gateway preview (no models): prints the Wi-Fi pair URL + QR and the USB (`adb reverse tcp:8765 tcp:8765`) URL, shows upright frames + link stats; --no-window --snapshot f.jpg for headless
 uv run python scripts/phone_sim.py "ws://127.0.0.1:8765/v1/stream?token=demo" --rotate 90   # Python stand-in for the Android app (protocol v1); --source webcam|video, --control start
 
+# Android thin client (android/, Kotlin + Compose + CameraX + OkHttp; toolchain: Android Studio's JBR = JAVA_HOME, SDK at ~/Library/Android/sdk)
+cd android && ./gradlew assembleDebug testDebugUnitTest   # APK at app/build/outputs/apk/debug/app-debug.apk; JVM tests incl. the shared golden header (never pipe ./gradlew output — the daemon holds the pipe; redirect to a file)
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk && adb reverse tcp:8765 tcp:8765
+adb shell am start -n ai.klaisen.client/.MainActivity --es pair_url "ws://127.0.0.1:8765/v1/stream?token=<32 hex>"   # scripted connect (needs camera permission: adb shell pm grant ai.klaisen.client android.permission.CAMERA)
+
 uv run python scripts/bench_voxcpm.py         # TTS throughput on the demo's real Thai phrases (x-realtime + time-to-first-audio)
 uv run python scripts/design_voice.py         # audition energetic Thai coach voices -> voices/auditions/*.wav
 uv run python scripts/design_voice.py --promote bright_female_coach_take2   # freeze the winner as voices/coach.wav
