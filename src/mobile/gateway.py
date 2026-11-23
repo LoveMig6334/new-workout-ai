@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
+from mobile.audio import phone_clip
 from mobile.pairing import (
     DEFAULT_PORT,
     check_request,
@@ -42,6 +43,7 @@ from mobile.pairing import (
     pair_url,
     usb_pair_url,
 )
+from mobile.rig import pose_message
 from mobile.protocol import (
     FORWARDED_EVENT_KINDS,
     Control,
@@ -55,6 +57,10 @@ from mobile.protocol import (
     error_message,
     event_message,
     parse_client_message,
+    AUDIO_KIND_COACH,
+    AUDIO_KIND_CUE,
+    AudioHeader,
+    encode_audio,
     pong_message,
     state_message,
     welcome_message,
@@ -88,6 +94,7 @@ class ClientInfo:
     camera: dict
     remote: str
     connected_at: float
+    audio: bool = False  # hello asked for the coach's voice on the phone
 
 
 @dataclass(frozen=True)
@@ -128,7 +135,7 @@ class MobileGateway:
         host: str = "0.0.0.0",
         token: Optional[str] = None,
         advertise_host: Optional[str] = None,
-        downlink_hz: float = 10.0,
+        downlink_hz: float = 15.0,
         hello_timeout_s: float = 5.0,
         ping_interval_s: float = 2.0,
         ping_timeout_s: float = 10.0,
@@ -161,6 +168,8 @@ class MobileGateway:
         self._recv_seq = 0
         self._delivered_seq = 0
         self._delivered_capture_ts_us: Optional[int] = None
+        self._delivered_header: Optional[FrameHeader] = None
+        self._audio_seq = 0
         self._last_delivery_ts = float("-inf")
         self._frames_total = 0
         self._bytes_total = 0
@@ -363,8 +372,10 @@ class MobileGateway:
                 camera=dict(hello.camera),
                 remote=_fmt_addr(ws.remote_address),
                 connected_at=time.monotonic(),
+                audio=hello.audio,
             )
             self._latest = None  # never hand out the previous phone's frame
+            self._delivered_header = None  # its geometry belongs to the old phone
             self._rate = _Rate()
             self._cond.notify_all()
             return self._next_client_id, old
@@ -410,6 +421,7 @@ class MobileGateway:
             with self._cond:
                 att = self._attachment
                 capture_ts = self._delivered_capture_ts_us
+                header = self._delivered_header
             if att is None:
                 generation = None
                 continue
@@ -423,6 +435,9 @@ class MobileGateway:
                 if snap.seq != last_state_seq:
                     last_state_seq = snap.seq
                     await ws.send(dumps(state_message(snap, capture_ts_us=capture_ts)))
+                    pose = pose_message(snap, header)
+                    if pose is not None:
+                        await ws.send(dumps(pose))
                 if att.events_fn is not None:
                     for ev in att.events_fn(last_event_seq):
                         last_event_seq = max(last_event_seq, ev.seq)
@@ -494,7 +509,42 @@ class MobileGateway:
         with self._cond:
             self._delivered_seq = max(self._delivered_seq, frame.recv_seq)
             self._delivered_capture_ts_us = frame.header.capture_ts_us
+            self._delivered_header = frame.header
             self._last_delivery_ts = time.monotonic()
+
+    def send_audio(
+        self, audio: bytes, suffix: str, kind: str = "cue"
+    ) -> Optional[float]:
+        """Push one TTS clip to the phone (binary type 0x02). Returns the clip's
+        duration in seconds if it was handed to a phone that asked for audio
+        (hello `"audio": true`), else None — the caller then plays it locally.
+        Thread-safe; never blocks on the network for more than a moment."""
+        with self._cond:
+            ws, client, loop = self._ws, self._client, self._loop
+        if ws is None or client is None or not client.audio or loop is None:
+            return None
+        prepared = phone_clip(audio, suffix)
+        if prepared is None:
+            return None
+        clip, fmt, duration_ms = prepared
+        with self._cond:
+            self._audio_seq = (self._audio_seq + 1) & 0xFFFF_FFFF
+            seq = self._audio_seq
+        header = AudioHeader(
+            seq=seq,
+            duration_ms=duration_ms,
+            format=fmt,
+            kind=AUDIO_KIND_COACH if kind in ("coach", "feedback") else AUDIO_KIND_CUE,
+        )
+        try:
+            fut = asyncio.run_coroutine_threadsafe(
+                ws.send(encode_audio(header, clip)), loop
+            )
+            fut.result(timeout=2.0)
+        except Exception as exc:  # socket gone mid-send: let the Mac play it
+            log.warning("audio clip to phone failed: %s", exc)
+            return None
+        return duration_ms / 1000.0
 
     def wait_for_client(
         self, timeout: float, abort: Optional[Callable[[], bool]] = None

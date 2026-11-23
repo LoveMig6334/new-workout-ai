@@ -71,6 +71,7 @@ def test_attach_and_detach_against_a_real_gateway(monkeypatch):
         assert runtime.attach_phone_gateway(engine, 0) is True
         gw = gateway_mod.current_gateway()
         assert gw is not None and gw.attached
+        assert engine.audio_sink == gw.send_audio  # coach voice can go to the phone
         runtime.detach_phone_gateway()
         assert not gw.attached and gw.running  # socket (and phone) stay up
     finally:

@@ -1,0 +1,12 @@
+{
+  "_comment": "Golden v1 downlink audio-clip header (binary type 0x02). audio_header_v1.bin holds exactly these fields, 16 bytes little-endian, followed on the wire by the clip bytes. Shared by pytest (tests/mobile/test_protocol.py) and the Android JVM tests. Do not regenerate from the implementation.",
+  "magic": "KS",
+  "version": 1,
+  "type": 2,
+  "seq": 168496141,
+  "duration_ms": 1234,
+  "format": 1,
+  "kind": 1,
+  "reserved": 0,
+  "size": 16
+}

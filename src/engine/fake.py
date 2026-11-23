@@ -118,6 +118,7 @@ class FakeEngine:
         self._seq = 0
         self._seen_keys: set[str] = set()
         self._last_metric_t = -1.0
+        self.audio_sink = None
 
     # -- EngineHandle -----------------------------------------------------
 
@@ -179,6 +180,10 @@ class FakeEngine:
     @property
     def paused(self) -> bool:
         return self._paused_at is not None
+
+    def set_audio_sink(self, sink) -> None:
+        """Same surface as PipelineEngine; the fake never speaks."""
+        self.audio_sink = sink
 
     def stop(self) -> None:
         self._status = "finished"

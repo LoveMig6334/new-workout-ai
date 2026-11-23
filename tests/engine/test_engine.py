@@ -627,3 +627,50 @@ def test_tilt_is_measured_live_on_every_frame_not_only_during_hold(tmp_path):
         assert s.violations == ()
     finally:
         engine.stop()
+
+
+# ── audio sink (coach voice on the phone) ──────────────────────────────────────
+
+
+def test_audio_goes_to_the_sink_when_it_takes_the_clip(tmp_path):
+    played, sunk = [], []
+    engine = PipelineEngine(
+        _fast_config(tmp_path),
+        deps=_deps(audio_player=lambda audio, suffix: played.append(suffix)),
+    )
+    try:
+        engine._play_audio(b"a", ".wav")  # no sink: the Mac plays it
+        assert played == [".wav"]
+
+        engine.set_audio_sink(lambda audio, suffix, kind: sunk.append(kind) or 0.01)
+        engine._on_play("coach", "ดีมาก", None, True)
+        engine._play_audio(b"b", ".wav")
+        assert sunk == ["coach"] and played == [".wav"]  # phone played it, Mac silent
+
+        engine.set_audio_sink(lambda audio, suffix, kind: None)  # phone declined
+        engine._play_audio(b"c", ".aiff")
+        assert played == [".wav", ".aiff"]
+
+        engine.set_audio_sink(None)
+        engine._play_audio(b"d", ".wav")
+        assert played[-1] == ".wav" and len(played) == 3
+    finally:
+        engine.stop()
+
+
+def test_audio_sink_failure_falls_back_to_the_mac(tmp_path):
+    played = []
+    engine = PipelineEngine(
+        _fast_config(tmp_path),
+        deps=_deps(audio_player=lambda audio, suffix: played.append(suffix)),
+    )
+    try:
+
+        def boom(audio, suffix, kind):
+            raise RuntimeError("socket gone")
+
+        engine.set_audio_sink(boom)
+        engine._play_audio(b"a", ".wav")
+        assert played == [".wav"]
+    finally:
+        engine.stop()

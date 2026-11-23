@@ -409,3 +409,88 @@ def test_get_gateway_is_a_process_singleton(monkeypatch):
     finally:
         gateway_mod.shutdown_gateway()
     assert gateway_mod._GATEWAY is None
+
+
+# ── pose downlink + audio clips ────────────────────────────────────────────────
+
+
+def _pose_snap(seq):
+    import numpy as np
+
+    from engine.state import CameraStage, PoseStage
+
+    kps = np.zeros((17, 2), dtype=np.float32)
+    kps[0], kps[5], kps[6] = (4.0, 2.0), (2.0, 6.0), (6.0, 6.0)
+    return replace(
+        EngineSnapshot.empty(),
+        seq=seq,
+        camera=CameraStage(frame_w=8, frame_h=8),
+        pose=PoseStage(ok=True, keypoints=kps, scores=np.ones(17)),
+    )
+
+
+def test_pose_is_pushed_in_uplink_space_once_a_frame_was_delivered(gw):
+    box = {"snap": _pose_snap(1)}
+    gw.attach(lambda: box["snap"])
+    ws = _open(gw)
+    try:
+        assert not [m for m in _drain(ws, 0.2) if m["t"] == "pose"]  # no frame yet
+        ws.send(_frame(1))
+        _recv(ws, "ack")
+        gw.note_delivered(gw.latest())
+        box["snap"] = _pose_snap(2)
+        pose = _recv(ws, "pose")
+        assert pose["space"] == "upright_norm"
+        assert pose["kps"][0] == [0.5, 0.25]
+    finally:
+        ws.close()
+
+
+def _wav(seconds=0.5, rate=16000):
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(seconds * rate))
+    return buf.getvalue()
+
+
+def _recv_binary(ws, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        msg = ws.recv(timeout=remaining)
+        if isinstance(msg, bytes):
+            return msg
+    raise AssertionError("no binary message")
+
+
+def test_audio_goes_only_to_a_phone_that_asked_for_it(gw):
+    from mobile.protocol import AUDIO_HEADER_SIZE, AudioHeader
+
+    assert gw.send_audio(_wav(), ".wav", "cue") is None  # nobody connected
+    ws = _open(gw)  # hello without "audio"
+    try:
+        assert gw.send_audio(_wav(), ".wav", "cue") is None
+    finally:
+        ws.close()
+    _wait_until(lambda: not gw.connected)
+
+    ws = connect(_url(gw), proxy=None, open_timeout=3)
+    try:
+        ws.send(json.dumps({**hello_message("Pixel 8", app="test"), "audio": True}))
+        _recv(ws, "welcome")
+        clip = _wav(0.5)
+        assert gw.send_audio(clip, ".wav", "coach") == pytest.approx(0.5)
+        msg = _recv_binary(ws)
+        h = AudioHeader.unpack(msg)
+        assert (h.duration_ms, h.kind) == (500, 1)
+        assert msg[AUDIO_HEADER_SIZE:] == clip
+        assert (
+            gw.send_audio(b"not audio", ".ogg", "cue") is None
+        )  # unplayable -> Mac plays
+    finally:
+        ws.close()

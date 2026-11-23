@@ -12,6 +12,7 @@ test with no weights on disk.
 from __future__ import annotations
 
 import gc
+import logging
 import math
 import threading
 import time
@@ -73,6 +74,8 @@ from routine import (
     RoutineFSM,
     RoutinePhase,
 )
+
+log = logging.getLogger(__name__)
 
 _REQUIRED_KPS = (NOSE, L_SHOULDER, R_SHOULDER, L_HIP, R_HIP)
 _KP_FLOOR = 0.3
@@ -290,6 +293,12 @@ class PipelineEngine:
         self._start_requested = False
         self._paused = False
         self._stopped = False
+        # Coach voice on the phone: set by whoever owns the gateway (duck-typed,
+        # so src/engine never imports src/mobile). sink(audio, suffix, kind) ->
+        # seconds if the phone took the clip, None to play it on the Mac.
+        self._audio_sink: Optional[Callable[[bytes, str, str], Optional[float]]] = None
+        self._audio_kind = "cue"  # kind of the clip TTSWorker is about to play
+        self._audio_stop = threading.Event()
 
         # Pipeline objects, populated by _load().
         self._cap = None
@@ -511,7 +520,7 @@ class PipelineEngine:
             tts_worker = TTSWorker(
                 self._deps.make_tts(self.config),
                 on_clip=self._on_clip,
-                player=self._deps.audio_player,
+                player=self._play_audio,
                 on_play=self._on_play,
             )
             hits = tts_worker.precache(
@@ -659,11 +668,42 @@ class PipelineEngine:
             data={"clip_id": clip.clip_id, "kind": kind, "key": key, "path": clip.path},
         )
 
+    def set_audio_sink(
+        self, sink: Optional[Callable[[bytes, str, str], Optional[float]]]
+    ) -> None:
+        """Route spoken clips to another device (the phone). `sink(audio,
+        suffix, kind)` returns the clip's duration in seconds when it took the
+        clip, or None to have the Mac play it. None removes the sink."""
+        self._audio_sink = sink
+
+    def _play_audio(self, audio: bytes, suffix: str) -> None:
+        """TTSWorker's player (worker thread). A clip the phone took is waited
+        out for its duration, so cue pacing and the `speaking` flag are the
+        same as when the Mac plays it; otherwise the Mac plays it."""
+        sink = self._audio_sink
+        if sink is not None:
+            try:
+                seconds = sink(audio, suffix, self._audio_kind)
+            except Exception as exc:
+                log.warning("audio sink failed, playing on the Mac: %s", exc)
+                seconds = None
+            if seconds is not None:
+                self._audio_stop.wait(max(0.0, seconds))
+                return
+        if self._deps.audio_player is not None:
+            self._deps.audio_player(audio, suffix)
+        else:
+            from feedback.tts import TTSWorker
+
+            TTSWorker._afplay(audio, suffix)
+
     def _on_play(self, kind: str, text: str, key: Optional[str], started: bool) -> None:
         """TTSWorker playback hook (worker thread). Fires with started=True just
         before the speaker opens and started=False when playback returns, so the
         event timestamps line up with what the user actually heard and the
         VoiceStage.speaking flag is true only while audio is audible."""
+        if started:
+            self._audio_kind = kind
         with self._lock:
             self._voice_stage = replace(self._voice_stage, speaking=started)
         if not started:
@@ -679,6 +719,7 @@ class PipelineEngine:
         if self._stopped:
             return
         self._stopped = True
+        self._audio_stop.set()  # release a phone-played clip being waited out
         for obj, method in (
             (self._llm_worker, "stop"),
             (self._tts_worker, "stop"),

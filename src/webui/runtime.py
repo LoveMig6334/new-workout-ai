@@ -98,7 +98,13 @@ def attach_phone_gateway(engine, port: int) -> bool:
     try:
         from mobile.gateway import get_gateway
 
-        get_gateway(port).attach(engine.snapshot, engine.events_since, engine)
+        gw = get_gateway(port)
+        gw.attach(engine.snapshot, engine.events_since, engine)
+        # A phone that asked for audio (hello "audio": true) plays the coach's
+        # voice; otherwise send_audio returns None and the Mac plays it.
+        set_sink = getattr(engine, "set_audio_sink", None)
+        if set_sink is not None:
+            set_sink(gw.send_audio)
     except Exception as exc:  # pragma: no cover - port clash; engine reports it
         log.warning("mobile gateway not attached: %s", exc)
         return False

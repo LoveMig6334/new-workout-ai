@@ -9,7 +9,9 @@ Uplink (phone -> server)
     binary  = 24-byte little-endian `FrameHeader` + one JPEG
     text    = JSON: hello (first message, required) | control | ping
 Downlink (server -> phone)
-    text    = JSON: welcome | ack | pong | state | event | error
+    text    = JSON: welcome | ack | pong | state | pose | event | error
+    binary  = 16-byte little-endian `AudioHeader` + one clip (WAV/MP3), sent
+              only to a phone whose hello said `"audio": true`
 """
 
 from __future__ import annotations
@@ -23,6 +25,12 @@ from typing import Any, Optional, Union
 PROTOCOL_VERSION = 1
 MAGIC = b"KS"
 TYPE_VIDEO_FRAME = 0x01
+TYPE_AUDIO_CLIP = 0x02
+AUDIO_FORMAT_WAV = 1
+AUDIO_FORMAT_MP3 = 2
+AUDIO_FORMATS = (AUDIO_FORMAT_WAV, AUDIO_FORMAT_MP3)
+AUDIO_KIND_CUE = 0
+AUDIO_KIND_COACH = 1
 FLAG_FRONT_CAMERA = 0x01
 VALID_ROTATIONS = (0, 90, 180, 270)
 CONTROL_ACTIONS = ("start", "pause", "resume")
@@ -132,6 +140,65 @@ class FrameHeader:
         )
 
 
+# magic(2s) version(B) type(B) seq(I) duration_ms(I) format(B) kind(B)
+# reserved(H)  ->  16 bytes, little-endian, no padding.
+_AUDIO_HEADER = struct.Struct("<2sBBIIBBH")
+AUDIO_HEADER_SIZE = _AUDIO_HEADER.size
+assert AUDIO_HEADER_SIZE == 16
+
+
+@dataclass(frozen=True)
+class AudioHeader:
+    """Downlink binary type 0x02: one spoken clip for the phone to play.
+    `duration_ms` lets the phone pace/queue without decoding; `kind` is
+    AUDIO_KIND_CUE (fixed cue phrase) or AUDIO_KIND_COACH (LLM feedback)."""
+
+    seq: int
+    duration_ms: int
+    format: int = AUDIO_FORMAT_WAV
+    kind: int = AUDIO_KIND_CUE
+    version: int = PROTOCOL_VERSION
+
+    def pack(self) -> bytes:
+        if self.format not in AUDIO_FORMATS:
+            raise ProtocolError(f"audio format must be one of {AUDIO_FORMATS}")
+        try:
+            return _AUDIO_HEADER.pack(
+                MAGIC,
+                self.version,
+                TYPE_AUDIO_CLIP,
+                self.seq,
+                self.duration_ms,
+                self.format,
+                self.kind,
+                0,
+            )
+        except struct.error as exc:
+            raise ProtocolError(f"audio header field out of range: {exc}") from exc
+
+    @classmethod
+    def unpack(cls, data: bytes) -> "AudioHeader":
+        if len(data) < AUDIO_HEADER_SIZE:
+            raise ProtocolError(f"audio message shorter than {AUDIO_HEADER_SIZE} bytes")
+        magic, version, type_, seq, dur, fmt, kind, _ = _AUDIO_HEADER.unpack_from(data)
+        if magic != MAGIC:
+            raise ProtocolError(f"bad magic {magic!r}, expected {MAGIC!r}")
+        if version != PROTOCOL_VERSION:
+            raise ProtocolError(f"unsupported protocol version {version}")
+        if type_ != TYPE_AUDIO_CLIP:
+            raise ProtocolError(f"not an audio clip (type 0x{type_:02x})")
+        if fmt not in AUDIO_FORMATS:
+            raise ProtocolError(f"unknown audio format {fmt}")
+        return cls(seq=seq, duration_ms=dur, format=fmt, kind=kind, version=version)
+
+
+def encode_audio(header: AudioHeader, clip: bytes) -> bytes:
+    """One downlink binary audio message: header + clip bytes."""
+    if not clip:
+        raise ProtocolError("empty audio clip")
+    return header.pack() + clip
+
+
 def encode_frame(header: FrameHeader, jpeg: bytes) -> bytes:
     """One uplink binary message: header + JPEG payload."""
     if not jpeg:
@@ -159,6 +226,7 @@ class Hello:
     device: str
     app: str = ""
     camera: dict = field(default_factory=dict)
+    audio: bool = False  # the phone plays the coach's voice (binary type 0x02)
 
 
 @dataclass(frozen=True)
@@ -197,11 +265,15 @@ def parse_client_message(text: str) -> ClientMessage:
         camera = msg.get("camera") or {}
         if not isinstance(camera, dict):
             raise ProtocolError("hello 'camera' must be an object")
+        audio = msg.get("audio", False)
+        if not isinstance(audio, bool):
+            raise ProtocolError("hello 'audio' must be a boolean")
         return Hello(
             version=version,
             device=device.strip(),
             app=str(msg.get("app", "")),
             camera=camera,
+            audio=audio,
         )
     if kind == "control":
         action = msg.get("action")

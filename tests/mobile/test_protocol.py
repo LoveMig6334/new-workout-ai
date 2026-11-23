@@ -285,3 +285,76 @@ def test_event_message_and_unsafe_data_dropped():
 def test_forwarded_event_kinds_are_real_engine_kinds():
     engine_kinds = {k.value for k in EventKind}
     assert FORWARDED_EVENT_KINDS <= engine_kinds
+
+
+# ── downlink audio clip (binary type 0x02) ─────────────────────────────────────
+
+
+def _golden_audio():
+    spec = json.loads((FIXTURES / "audio_header_v1.json").read_text())
+    blob = (FIXTURES / "audio_header_v1.bin").read_bytes()
+    return spec, blob
+
+
+def test_audio_golden_bytes_unpack_to_the_documented_fields():
+    from mobile.protocol import AUDIO_HEADER_SIZE, AudioHeader
+
+    spec, blob = _golden_audio()
+    assert len(blob) == spec["size"] == AUDIO_HEADER_SIZE == 16
+    h = AudioHeader.unpack(blob)
+    assert (h.seq, h.duration_ms, h.format, h.kind) == (
+        spec["seq"],
+        spec["duration_ms"],
+        spec["format"],
+        spec["kind"],
+    )
+
+
+def test_audio_pack_reproduces_the_golden_bytes():
+    from mobile.protocol import AudioHeader
+
+    spec, blob = _golden_audio()
+    h = AudioHeader(
+        seq=spec["seq"],
+        duration_ms=spec["duration_ms"],
+        format=spec["format"],
+        kind=spec["kind"],
+    )
+    assert h.pack() == blob
+
+
+def test_audio_message_is_header_plus_clip_and_rejects_bad_input():
+    from mobile.protocol import (
+        AUDIO_FORMAT_WAV,
+        AUDIO_HEADER_SIZE,
+        AudioHeader,
+        encode_audio,
+    )
+
+    msg = encode_audio(
+        AudioHeader(seq=3, duration_ms=900, format=AUDIO_FORMAT_WAV, kind=0),
+        b"RIFFdata",
+    )
+    assert msg[AUDIO_HEADER_SIZE:] == b"RIFFdata"
+    assert AudioHeader.unpack(msg).seq == 3
+    with pytest.raises(ProtocolError):
+        encode_audio(
+            AudioHeader(seq=3, duration_ms=900, format=AUDIO_FORMAT_WAV, kind=0), b""
+        )
+    with pytest.raises(ProtocolError):
+        AudioHeader(seq=1, duration_ms=1, format=9, kind=0).pack()
+    with pytest.raises(ProtocolError):
+        AudioHeader.unpack(b"KS\x01\x01" + bytes(12))  # a video type byte
+
+
+def test_hello_audio_flag_defaults_off():
+    h = parse_client_message(json.dumps({"t": "hello", "v": 1, "device": "P"}))
+    assert h.audio is False
+    h = parse_client_message(
+        json.dumps({"t": "hello", "v": 1, "device": "P", "audio": True})
+    )
+    assert h.audio is True
+    with pytest.raises(ProtocolError):
+        parse_client_message(
+            json.dumps({"t": "hello", "v": 1, "device": "P", "audio": "yes"})
+        )
