@@ -189,8 +189,9 @@ Deviations from the plan:
       preset `ws://127.0.0.1:8765`, recent servers in DataStore), StreamScreen
       (full-bleed preview, connection pill with fps/kbps/rtt), Settings sheet.
       Camera permission flow. Keep-screen-on.
-- [ ] **3.6 On-device run** — `adb reverse tcp:8765 tcp:8765`, run the real
+- [x] **3.6 On-device run** (user-confirmed working 2026-11-22) — `adb reverse tcp:8765 tcp:8765`, run the real
       routine from the phone; then same over Wi-Fi via QR.
+      Test plan: `docs/superpowers/plans/2026-11-14-android-real-phone-test.md`.
 - **Exit:** a real routine scored from the phone camera, ≥ 25 fps at the engine,
       both USB and Wi-Fi paths; the IP Webcam app is no longer needed.
 
@@ -226,20 +227,59 @@ Deviations from the plan:
 
 ## Phase 4 — Thin-client HUD (≈ 2 days)
 
-- [ ] **4.1** Downlink `state` + `event` consumption → HUD overlay: phase,
+- [x] **4.1** Downlink `state` + `event` consumption → HUD overlay: phase,
       countdown (big 3·2·1), hold progress ring, live score, in-target color,
       Thai coach text (Noto Sans Thai), "rotate to face the camera" banner on
       `view_ok=false`.
-- [ ] **4.2** ▶ / ⏸ on the phone → `control` messages; the dashboard and the
+- [x] **4.2** ▶ / ⏸ on the phone → `control` messages; the dashboard and the
       phone stay consistent (both read the same engine state).
-- [ ] **4.3** Glass-to-score latency in the connection pill (spec target ≤ 150 ms p50).
-- [ ] **4.4** Optional `pose` downlink + skeleton overlay on the preview (server
+- [x] **4.3** Glass-to-score latency in the connection pill (spec target ≤ 150 ms p50).
+- [x] **4.4** Optional `pose` downlink + skeleton overlay on the preview (server
       maps keypoints back through letterbox + rotation; pure function + tests).
 - **Exit:** the user can run the whole routine looking only at the phone.
 
+**Progress (2026-11-22):** 4.1–4.3 implemented app-side only — the server already
+sent `state` / `event` and accepted `control` (phase 2). `net/Hud.kt` is a pure
+`Hud.from(StateMessage?)` (phase/set line in Thai, big 3·2·1, hold ring = elapsed
+/ total with ceil(remaining) s, positioning %, in-target tone, live score +
+"measured · เป้า target ±tol", rotate banner on `view_ok=false` during
+positioning/hold, coach text while running, summary card) plus `cueFor(event)`
+(set result / calibration toasts) and `GlassToScore` (p50 of
+`now − capture_ts_us`, picking the REALTIME or UPTIME clock CameraX stamped
+with); 18 `HudTest` cases. ▶/⏸ follows the dashboard's rule
+(ready → start, running → pause/resume). Compose layer: `ui/HudOverlay.kt`,
+sized to read at ~1 m. Verified on the Xiaomi 13T Pro over USB against a
+`FakeEngine`-backed gateway: every phase renders (screenshots in the session).
+Not yet verified: a ▶/⏸ **tap** on the device (HyperOS blocks `adb input`), and
+the g2s number (FakeEngine never reads uplink frames, so no `capture_ts_us`
+comes back — needs the real engine).
+Fixed on the way: `FpsThrottle` is now a token bucket — the min-gap rule
+dropped ~10 % of the 13T Pro's bursty 30 fps analysis frames at a 30 fps cap
+(uplink 26.5 → 29.8 fps, same scene, phone stats log).
+
+**Result (2026-11-22, real pipeline, Xiaomi 13T Pro over USB, front camera
+1280×720):** a full 4-set routine started with ▶ **tapped on the phone**,
+scored by RTMPose + local-mtp 9B + VoxCPM2; glass-to-score **134–159 ms**
+(spec ≤ 150 ms p50 — at the edge); the rig sits on the face/shoulders and the
+neck guide (tolerance wedge + dashed target line + nose ring) turns green in
+target; **26/26 coach clips played on the phone, 0 on the Mac**.
+4.4 + the guide: server-side `mobile/rig.py` (`pose_message`, `neck_guide`),
+phone-side `rig/RigGeometry.kt` (quarter-turn analysis→preview, front mirror,
+FIT_CENTER) + `ui/RigOverlay.kt`; Preview now uses the analysis aspect ratio
+(CameraX's default 4:3 preview showed more than the 16:9 uplink).
+Bugs found on the device: a scripted cold start sent hello/flags from
+DataStore *defaults* (back camera, 960×540 — so `FLAG_FRONT_CAMERA` was 0 and
+the rig was un-mirrored); `connect()` now awaits the saved settings.
+**Open:** engine fps was 16–19 during this run (uplink 30, `overwritten`
+1428/3138) vs 28 in the phase-2 run, which used 960×540 from the simulator
+with VoxCPM muted — not yet attributed (HD uplink, live TTS + LLM on the same
+Mac are the suspects; the new downlink work is a 17-point transform at 15 Hz).
+The scripted `onNewIntent` path (pair_url to an already-running app) still
+does not connect — cold start only.
+
 ## Phase 5 — Stretch (pick per need)
 
-- [ ] Audio on the phone (`audio_sink` config; binary type `0x02`, Media3 player).
+- [x] Audio on the phone (binary type `0x02` = 16-byte `AudioHeader` + WAV; `engine.set_audio_sink`; `MediaPlayer` queue, not Media3).
 - [ ] NSD discovery (`zeroconf` ↔ `NsdManager`) instead of QR.
 - [ ] Headless entry point `server.py` (engine + gateway, no Streamlit) — the
       production shape from CLAUDE.md.

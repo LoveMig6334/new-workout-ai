@@ -2,7 +2,7 @@
 
 Five sections, each runnable on its own with `uv run pytest tests/<section>`.
 
-## `tests/pipeline/` — shared pose pipeline (138 tests)
+## `tests/pipeline/` — shared pose pipeline (139 tests)
 
 The stages every exercise mode runs through. Owns:
 
@@ -20,7 +20,7 @@ The stages every exercise mode runs through. Owns:
 | `test_llm_client.py` | `feedback/llm.py` (`ThaiCoachLLM` as an HTTP client for the `local-mtp` Qwen endpoint: request shape incl. `enable_thinking=false`, `<think>` stripping, env overrides, `ensure_server` / `start_server` with an injected transport + fake `local-mtp`) |
 | `test_llm_smoke.py` | `feedback/llm.py` against the real `local-mtp` endpoint (skips when it is not running — covers `HoldAnalysis` + `LiveSnapshot` payloads) |
 
-## `tests/office_syndrome/` — timed-hold stretches mode (101 tests)
+## `tests/office_syndrome/` — timed-hold stretches mode (112 tests)
 
 The active launcher mode. Owns the plug-in exercise architecture, per-user calibration, and the first registered exercise.
 
@@ -32,7 +32,7 @@ The active launcher mode. Owns the plug-in exercise architecture, per-user calib
 | `test_exercises_registry.py` | `exercises/__init__.py::EXERCISES` (protocol conformance for all entries) |
 | `test_neck_stretch.py` | `exercises/neck_stretch.py::NeckStretchLeft` (2D-direct measure, baseline-delta, `valid_views`) |
 | `test_calibration.py` | `calibration.py` (`BaselinePose`, `calibrate_from_samples` filtering + `CalibrationError`) |
-| `test_prompt_th.py` | `feedback/prompt_th.py` hold builders (`build_live_prompt`, `build_hold_summary_prompt`) |
+| `test_prompt_th.py` | `feedback/prompt_th.py` hold builders (`build_live_prompt`, `build_hold_summary_prompt`); the female-coach system prompt and `to_female_particles` (ครับ → ค่ะ / นะคะ / question คะ; ผม = hair left alone) |
 | `test_exercise_pipeline_smoke.py` | End-to-end: image → Pose2D → Pose3D → `NeckStretchLeft.measure` → `score_frame` (gated on RTMPose weights + `tests/fixtures/neck_stretch_left.jpg`) |
 
 ## `tests/engine/` — headless pipeline engine (92 tests)
@@ -103,7 +103,7 @@ uv run pytest -k "not smoke"           # skip everything that loads heavy weight
 
 `tests/conftest.py` adds `src/` to `sys.path` so imports work as `from analysis.* import ...` without an editable install. `pythonpath = ["src"]` in `pyproject.toml` does the same for `python -m pytest`. Both are intentional; removing one breaks the other invocation.
 
-## `tests/mobile/` — Android thin-client server side (98 tests)
+## `tests/mobile/` — Android thin-client server side (126 tests)
 
 The phone → Mac streaming path (spec: `docs/superpowers/specs/2026-11-09-android-thin-client-design.md`).
 No weights and no phone: the gateway runs on a real socket on an ephemeral
@@ -111,10 +111,12 @@ port and is driven by the `websockets` client or the Python phone simulator.
 
 | File | Module under test |
 |---|---|
-| `test_protocol.py` | `mobile/protocol.py` (24-byte v1 frame header pack/unpack against the hand-assembled golden bytes in `tests/fixtures/mobile_protocol/` — the same fixture the Android JVM tests read; uplink JSON parsing; `state_message` / `event_message` projections, NaN → null) |
+| `test_protocol.py` | `mobile/protocol.py` (24-byte v1 frame header and 16-byte audio-clip header (binary type 0x02) pack/unpack against the hand-assembled golden bytes in `tests/fixtures/mobile_protocol/` — the same fixtures the Android JVM tests read; hello `audio` flag; uplink JSON parsing; `state_message` / `event_message` projections, NaN → null) |
 | `test_frames.py` | `camera/frames.py` (shared `rotate_frame` / `letterbox`, re-exported by `camera.ip_webcam`) |
 | `test_pairing.py` | `mobile/pairing.py` (token, pair/USB URLs, request path + token check, QR PNG decodes back to the URL) |
-| `test_gateway.py` | `mobile/gateway.py` (`MobileGateway`: 401/404 handshake, hello rules + 4400 closes, frame → slot → ack, drop-stale overwrite count, client replacement 4409, ping/pong, controls → attached engine, state pushed only on `seq` change, cue-event forwarding without replay, singleton) |
+| `test_gateway.py` | `mobile/gateway.py` (`MobileGateway`: 401/404 handshake, hello rules + 4400 closes, frame → slot → ack, drop-stale overwrite count, client replacement 4409, ping/pong, controls → attached engine, state pushed only on `seq` change, cue-event forwarding without replay, pose pushed once a frame was delivered, audio clips only to a phone whose hello asked for them, singleton) |
 | `test_capture.py` | `mobile/capture.py` (`StreamCapture`: capture-seam contract — ts stable without new frames, copies, None on timeout/disconnect/stale; header rotation; letterbox; corrupt JPEG skipped; `build_capture("phone")`) |
 | `test_sim.py` | `mobile/sim.py` + `scripts/phone_sim.py` + `python -m mobile` (end to end: frames arrive upright for every rotation, ≥ 25 fps with acks, drop-stale gate, controls/state round trip, late-connecting phone, headless preview snapshot) |
+| `test_rig.py` | `mobile/rig.py` (pose downlink: keypoints back through the letterbox into the upright uplink frame; the neck-stretch guide — a nose on the tip measures exactly `target + baseline` per `head_lateral_tilt_2d`, mirror-safe, works without a nose; guide only for neck stretch in countdown/hold; NaN → null) |
+| `test_audio.py` | `mobile/audio.py` (TTS clip → phone-playable WAV + duration; AIFF from `say` converted with `afconvert`; unplayable → None so the Mac plays it) |
 
