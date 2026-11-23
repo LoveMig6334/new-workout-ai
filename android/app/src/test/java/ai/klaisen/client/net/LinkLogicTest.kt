@@ -46,10 +46,29 @@ class LinkLogicTest {
         assertTrue(times.all { t.allow(it) })
     }
 
+    @Test fun throttlePassesABurstyCameraAtTheCap() {
+        // HyperOS delivers analysis frames unevenly (avg ~30 fps, gaps 10..57 ms):
+        // a min-gap rule dropped ~10 % of them; the cap is on the AVERAGE rate.
+        val t = FpsThrottle(30)
+        var now = 0L
+        var passed = 0
+        repeat(60) { i ->
+            now += if (i % 2 == 0) 10L else 57L
+            if (t.allow(now)) passed++
+        }
+        assertEquals(60, passed)
+    }
+
+    @Test fun throttleStillCapsAFastCamera() {
+        val t = FpsThrottle(30)
+        val passed = (0 until 120).count { t.allow(it * 1000L / 60) } // 60 fps for 2 s
+        assertTrue("passed=$passed", passed in 59..63) // 30 fps x 2 s + the burst allowance
+    }
+
     @Test fun throttleHalvesA30FpsCameraAt15() {
         val t = FpsThrottle(15)
         val passed = (0 until 30).count { t.allow(it * 33L) }
-        assertEquals(15, passed)
+        assertTrue("passed=$passed", passed in 15..16) // + the burst allowance
     }
 
     @Test fun closePolicy() {
@@ -93,5 +112,33 @@ class LinkLogicTest {
             "ws://192.168.0.106:8765/v1/stream",
             "not a url",
         ).forEach { assertTrue(it, PairingUrl.parse(it).isFailure) }
+    }
+
+    @Test fun encodeTimingsAverageAndResetPerWindow() {
+        val t = EncodeTimings()
+        repeat(4) { t.onSeen() }
+        t.onEncoded(packNs = 4_000_000, jpegNs = 20_000_000)
+        t.onEncoded(packNs = 6_000_000, jpegNs = 30_000_000)
+        val w = t.drain(windowMs = 2000)
+        assertEquals(2.0, w.cameraFps, 1e-9) // 4 frames seen in 2 s
+        assertEquals(2, w.encoded)
+        assertEquals(5.0, w.packMs, 1e-9)
+        assertEquals(25.0, w.jpegMs, 1e-9)
+        val empty = t.drain(windowMs = 1000)
+        assertEquals(0, empty.encoded)
+        assertEquals(0.0, empty.packMs, 1e-9)
+    }
+
+    @Test fun statsLineFormatsLinkAndEncodeNumbers() {
+        val link = LinkState(LinkStatus.STREAMING, fps = 29.84, mbps = 5.42, rttMs = 6, skipped = 3, sent = 1790)
+        val w = EncodeTimings.Window(cameraFps = 30.04, encoded = 150, packMs = 3.26, jpegMs = 7.24)
+        assertEquals(
+            "fps=29.8 mbps=5.4 rtt=6 skipped=3 sent=1790 cam_fps=30.0 pack_ms=3.3 jpeg_ms=7.2 size=960x540 rot=90",
+            statsLine(link, w, width = 960, height = 540, rotation = 90),
+        )
+        assertEquals(
+            "fps=0.0 mbps=0.0 rtt=- skipped=0 sent=0 cam_fps=0.0 pack_ms=0.0 jpeg_ms=0.0 size=0x0 rot=0",
+            statsLine(LinkState(), EncodeTimings.Window(0.0, 0, 0.0, 0.0), 0, 0, 0),
+        )
     }
 }

@@ -15,13 +15,21 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * Uplink binary = 24-byte little-endian [FrameHeader] + one JPEG.
  * Uplink text   = JSON hello (first, required) | control | ping.
- * Downlink text = JSON welcome | ack | pong | state | event | error.
+ * Downlink text = JSON welcome | ack | pong | state | pose | event | error.
+ * Downlink binary = 16-byte little-endian [AudioHeader] + one clip (WAV), only
+ *                   when hello said `"audio": true`.
  */
 object Protocol {
     const val VERSION = 1
     const val TYPE_VIDEO_FRAME = 0x01
     const val FLAG_FRONT_CAMERA = 0x01
     const val HEADER_SIZE = 24
+    const val TYPE_AUDIO_CLIP = 0x02
+    const val AUDIO_HEADER_SIZE = 16
+    const val AUDIO_FORMAT_WAV = 1
+    const val AUDIO_FORMAT_MP3 = 2
+    const val AUDIO_KIND_CUE = 0
+    const val AUDIO_KIND_COACH = 1
     val VALID_ROTATIONS = setOf(0, 90, 180, 270)
 
     val json = Json {
@@ -86,6 +94,39 @@ data class FrameHeader(
     }
 }
 
+/** Downlink binary type 0x02 (mirror of `AudioHeader` in protocol.py). */
+data class AudioHeader(val seq: Long, val durationMs: Long, val format: Int, val kind: Int) {
+    companion object {
+        fun unpack(data: ByteArray): AudioHeader {
+            if (data.size < Protocol.AUDIO_HEADER_SIZE) throw ProtocolException("short audio header: ${data.size} bytes")
+            val b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+            if (b.get() != 'K'.code.toByte() || b.get() != 'S'.code.toByte()) throw ProtocolException("bad magic")
+            val version = b.get().toInt() and 0xFF
+            if (version != Protocol.VERSION) throw ProtocolException("unsupported version $version")
+            val type = b.get().toInt() and 0xFF
+            if (type != Protocol.TYPE_AUDIO_CLIP) throw ProtocolException("not an audio clip (type $type)")
+            val seq = b.int.toLong() and 0xFFFF_FFFFL
+            val dur = b.int.toLong() and 0xFFFF_FFFFL
+            val format = b.get().toInt() and 0xFF
+            val kind = b.get().toInt() and 0xFF
+            if (format != Protocol.AUDIO_FORMAT_WAV && format != Protocol.AUDIO_FORMAT_MP3) {
+                throw ProtocolException("unknown audio format $format")
+            }
+            return AudioHeader(seq, dur, format, kind)
+        }
+    }
+}
+
+class AudioClip(val header: AudioHeader, val data: ByteArray) {
+    companion object {
+        fun parse(message: ByteArray): AudioClip {
+            val header = AudioHeader.unpack(message)
+            if (message.size <= Protocol.AUDIO_HEADER_SIZE) throw ProtocolException("empty audio clip")
+            return AudioClip(header, message.copyOfRange(Protocol.AUDIO_HEADER_SIZE, message.size))
+        }
+    }
+}
+
 /** Header + JPEG as one binary WebSocket message. */
 fun encodeFrame(header: FrameHeader, jpeg: ByteArray, jpegLength: Int = jpeg.size): ByteArray {
     if (jpegLength <= 0) throw ProtocolException("empty JPEG payload")
@@ -107,6 +148,8 @@ data class HelloMessage(
     val device: String,
     val app: String,
     val camera: CameraInfo,
+    /** Ask the server to send the coach's voice here (binary type 0x02). */
+    val audio: Boolean = false,
 )
 
 @Serializable
@@ -159,12 +202,34 @@ data class EventMessage(
     @SerialName("elapsed_s") val elapsedS: Double? = null,
 )
 
+/** Neck-stretch target line, in the same space as [PoseMessage.kps]. */
+@Serializable
+data class Guide(
+    val origin: List<Double>,
+    val tip: List<Double>,
+    val lo: List<Double>,
+    val hi: List<Double>,
+    @SerialName("tolerance_deg") val toleranceDeg: Double? = null,
+    @SerialName("in_target") val inTarget: Boolean = false,
+)
+
+/** Keypoints in normalized coords of the upright, unmirrored uplink frame (`pose_message` in rig.py). */
+@Serializable
+data class PoseMessage(
+    val seq: Long = 0,
+    val space: String = "",
+    val kps: List<List<Double>?> = emptyList(),
+    val scores: List<Double?> = emptyList(),
+    val guide: Guide? = null,
+)
+
 sealed interface ServerMessage {
     data class Welcome(val session: String) : ServerMessage
     data class Ack(val seq: Long) : ServerMessage
     data class Pong(val id: Long, val tsUs: Long?) : ServerMessage
     data class State(val state: StateMessage) : ServerMessage
     data class Event(val event: EventMessage) : ServerMessage
+    data class Pose(val pose: PoseMessage) : ServerMessage
     data class Error(val message: String) : ServerMessage
     data class Unknown(val type: String?) : ServerMessage
 
@@ -184,6 +249,7 @@ sealed interface ServerMessage {
                     "pong" -> Pong(str("id")?.toLong() ?: -1, str("ts_us")?.toLongOrNull())
                     "state" -> State(Protocol.json.decodeFromJsonElement(StateMessage.serializer(), obj))
                     "event" -> Event(Protocol.json.decodeFromJsonElement(EventMessage.serializer(), obj))
+                    "pose" -> Pose(Protocol.json.decodeFromJsonElement(PoseMessage.serializer(), obj))
                     "error" -> Error(str("message") ?: "")
                     else -> Unknown(t)
                 }

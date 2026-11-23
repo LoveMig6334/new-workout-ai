@@ -31,6 +31,10 @@ data class StreamSettings(
     val resolution: StreamResolution = StreamResolution.QHD,
     val fps: Int = 30,
     val jpegQuality: Int = 70,
+    /** Play the coach's voice on the phone (the Mac stays quiet). */
+    val coachAudio: Boolean = true,
+    /** Draw the server's skeleton + neck-stretch guide over the preview. */
+    val showRig: Boolean = true,
 )
 
 /**
@@ -60,6 +64,14 @@ class CameraController(private val context: Context) {
     }
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
+
+    /** Rotation PreviewView applies to the sensor image (portrait UI); set once bound. */
+    @Volatile var previewRotation: Int = 90
+        private set
+
+    /** The camera actually bound (PreviewView mirrors the front one). */
+    @Volatile var boundFacing: Facing = Facing.BACK
+        private set
     private val orientation = object : OrientationEventListener(context) {
         override fun onOrientationChanged(degrees: Int) {
             PhysicalRotation.fromDegrees(degrees)?.let { analysis?.targetRotation = it }
@@ -78,14 +90,13 @@ class CameraController(private val context: Context) {
             try {
                 val cameraProvider = future.get()
                 provider = cameraProvider
+                val aspect = if (settings.resolution == StreamResolution.SD) {
+                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                } else {
+                    AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                }
                 val selector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(
-                        if (settings.resolution == StreamResolution.SD) {
-                            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-                        } else {
-                            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
-                        },
-                    )
+                    .setAspectRatioStrategy(aspect)
                     .setResolutionStrategy(
                         ResolutionStrategy(
                             Size(settings.resolution.width, settings.resolution.height),
@@ -93,13 +104,20 @@ class CameraController(private val context: Context) {
                         ),
                     )
                     .build()
-                val preview = Preview.Builder().build().also {
+                // Same aspect as the analysis stream, so the preview shows the
+                // same field of view the server sees (the rig overlay lines up;
+                // CameraX's default 4:3 preview showed more than the 16:9 uplink).
+                val preview = Preview.Builder()
+                    .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
+                    .build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
                 val imageAnalysis = ImageAnalysis.Builder()
                     .setResolutionSelector(selector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                    .setOutputImageFormat(
+                        if (NV21_ANALYSIS) ImageAnalysis.OUTPUT_IMAGE_FORMAT_NV21 else ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888,
+                    )
                     .build()
                 imageAnalysis.setAnalyzer(executor, analyzer)
                 analysis = imageAnalysis
@@ -109,7 +127,10 @@ class CameraController(private val context: Context) {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(owner, camera, preview, imageAnalysis)
+                val bound = cameraProvider.bindToLifecycle(owner, camera, preview, imageAnalysis)
+                previewRotation = bound.cameraInfo.getSensorRotationDegrees(Surface.ROTATION_0)
+                boundFacing = settings.facing
+                android.util.Log.i("KlaiSen/camera", "bound ${settings.facing} previewRotation=$previewRotation")
                 orientation.enable()
             } catch (e: Exception) {
                 onError("camera: ${e.message}")
@@ -127,5 +148,13 @@ class CameraController(private val context: Context) {
     fun shutdown() {
         unbind()
         executor.shutdown()
+    }
+
+    companion object {
+        /**
+         * Ask CameraX for NV21 analysis frames (converted natively) so the
+         * encoder can bulk-copy the interleaved V,U rows — see [Nv21.pack].
+         */
+        const val NV21_ANALYSIS = true
     }
 }

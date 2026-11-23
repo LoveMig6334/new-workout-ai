@@ -56,6 +56,8 @@ fun ConnectScreen(vm: StreamViewModel) {
     var usb by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var showAuditions by remember { mutableStateOf(false) }
+    val hasAuditions = remember { ai.klaisen.client.audio.Auditions.list(context).isNotEmpty() }
 
     val parsed = PairingUrl.parse(url)
     val target = parsed.getOrNull()?.let { if (usb) it.viaUsb() else it }
@@ -179,10 +181,18 @@ fun ConnectScreen(vm: StreamViewModel) {
                 OutlinedButton(onClick = { showSettings = true }) { Text("Camera settings") }
                 TextButton(onClick = {}, enabled = false) { Text("${vm.deviceName} · v${ai.klaisen.client.BuildConfig.VERSION_NAME}") }
             }
+            if (hasAuditions) {
+                OutlinedButton(onClick = { showAuditions = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Voice auditions")
+                }
+            }
         }
     }
 
     if (showSettings) {
         SettingsSheet(vm, onDismiss = { showSettings = false })
+    }
+    if (showAuditions) {
+        AuditionsSheet(onDismiss = { showAuditions = false })
     }
 }

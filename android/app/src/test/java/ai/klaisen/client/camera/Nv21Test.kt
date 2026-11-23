@@ -38,6 +38,37 @@ class Nv21Test {
         assertArrayEquals(expected, out)
     }
 
+    @Test fun vuInterleavedFastPathCopiesRows() {
+        // NV21 memory (CameraX OUTPUT_IMAGE_FORMAT_NV21): V first, U = V + 1,
+        // padded chroma rows. The fast path bulk-copies each V,U row.
+        val vuRaw = byteArrayOf(200.toByte(), 100, 201.toByte(), 101, 9, 9, 9, 9)
+        val v = ByteBuffer.wrap(vuRaw)
+        val u = ByteBuffer.wrap(vuRaw, 1, vuRaw.size - 1).slice()
+        val out = ByteArray(Nv21.size(w, h))
+        Nv21.pack(w, h, ByteBuffer.wrap(ByteArray(8) { it.toByte() }), 4, 1, u, v, 8, 2, out, vuInterleaved = true)
+        assertArrayEquals(expected, out)
+        assertEquals(0, v.position())
+    }
+
+    @Test fun vuInterleavedFastPathMatchesGenericPath() {
+        val fw = 8
+        val fh = 6
+        val rnd = java.util.Random(7)
+        val yRaw = ByteArray(10 * fh).also(rnd::nextBytes) // row stride 10
+        val vuRaw = ByteArray(12 * (fh / 2) - 1).also(rnd::nextBytes) // row stride 12, U ends 1 byte later
+        fun v() = ByteBuffer.wrap(vuRaw, 0, vuRaw.size - 1).slice() // V plane: one byte short of U's tail
+        fun u() = ByteBuffer.wrap(vuRaw, 1, vuRaw.size - 1).slice()
+        val generic = ByteArray(Nv21.size(fw, fh))
+        val fast = ByteArray(Nv21.size(fw, fh))
+        Nv21.pack(fw, fh, ByteBuffer.wrap(yRaw), 10, 1, u(), v(), 12, 2, generic)
+        Nv21.pack(fw, fh, ByteBuffer.wrap(yRaw), 10, 1, u(), v(), 12, 2, fast, vuInterleaved = true)
+        assertArrayEquals(generic, fast)
+    }
+
+    @Test(expected = IllegalArgumentException::class) fun vuInterleavedNeedsPixelStrideTwo() {
+        Nv21.pack(w, h, ByteBuffer.allocate(8), 4, 1, ByteBuffer.allocate(2), ByteBuffer.allocate(2), 2, 1, ByteArray(12), vuInterleaved = true)
+    }
+
     @Test fun lumaPixelStrideGreaterThanOne() {
         val yRaw = ByteArray(16) { 99 }
         for (i in 0 until 8) yRaw[i * 2] = i.toByte()

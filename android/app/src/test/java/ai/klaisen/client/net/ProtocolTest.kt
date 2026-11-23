@@ -80,12 +80,62 @@ class ProtocolTest {
     }
 
     @Test fun helloMatchesWhatTheServerParses() {
-        val hello = HelloMessage(device = "Xiaomi 13T Pro", app = "0.1.0", camera = CameraInfo("back", 960, 540, 30))
+        val hello = HelloMessage(device = "Xiaomi 13T Pro", app = "0.1.0", camera = CameraInfo("back", 960, 540, 30), audio = true)
         val text = Protocol.json.encodeToString(HelloMessage.serializer(), hello)
         assertEquals(
-            """{"t":"hello","v":1,"device":"Xiaomi 13T Pro","app":"0.1.0","camera":{"facing":"back","w":960,"h":540,"fps":30}}""",
+            """{"t":"hello","v":1,"device":"Xiaomi 13T Pro","app":"0.1.0","camera":{"facing":"back","w":960,"h":540,"fps":30},"audio":true}""",
             text,
         )
+    }
+
+    // ── downlink audio clip: the SAME golden bytes as tests/mobile/test_protocol.py ──
+
+    @Test fun audioGoldenBytesUnpackToTheDocumentedFields() {
+        val spec = Protocol.json.parseToJsonElement(File(fixtures, "audio_header_v1.json").readText())
+            as kotlinx.serialization.json.JsonObject
+        fun num(key: String) = spec[key].toString().toLong()
+        val blob = File(fixtures, "audio_header_v1.bin").readBytes()
+        assertEquals(num("size").toInt(), blob.size)
+        assertEquals(Protocol.AUDIO_HEADER_SIZE, blob.size)
+        val h = AudioHeader.unpack(blob)
+        assertEquals(num("seq"), h.seq)
+        assertEquals(num("duration_ms"), h.durationMs)
+        assertEquals(num("format").toInt(), h.format)
+        assertEquals(num("kind").toInt(), h.kind)
+    }
+
+    @Test fun audioClipSplitsHeaderAndPayload() {
+        val blob = File(fixtures, "audio_header_v1.bin").readBytes() + byteArrayOf(1, 2, 3)
+        val clip = AudioClip.parse(blob)
+        assertEquals(1234L, clip.header.durationMs)
+        assertArrayEquals(byteArrayOf(1, 2, 3), clip.data)
+    }
+
+    @Test(expected = ProtocolException::class) fun audioRejectsAVideoTypeByte() {
+        val blob = File(fixtures, "audio_header_v1.bin").readBytes()
+        blob[3] = 1
+        AudioHeader.unpack(blob)
+    }
+
+    @Test(expected = ProtocolException::class) fun audioRejectsAnEmptyClip() {
+        AudioClip.parse(File(fixtures, "audio_header_v1.bin").readBytes())
+    }
+
+    @Test fun parsesAPoseMessageWithAGuide() {
+        // Shape produced by `pose_message()` in src/mobile/rig.py.
+        val text = """{"t":"pose","seq":7,"space":"upright_norm",
+            "kps":[[0.5,0.2],null,[0.25,0.75]],"scores":[0.9,null,0.4],
+            "guide":{"origin":[0.5,0.4],"tip":[0.38,0.24],"lo":[0.41,0.22],"hi":[0.36,0.27],
+                     "tolerance_deg":8.0,"in_target":true}}"""
+        val p = (ServerMessage.parse(text) as ServerMessage.Pose).pose
+        assertEquals("upright_norm", p.space)
+        assertEquals(listOf(0.5, 0.2), p.kps[0])
+        assertNull(p.kps[1])
+        assertNull(p.scores[1])
+        assertEquals(listOf(0.38, 0.24), p.guide!!.tip)
+        assertTrue(p.guide.inTarget)
+        val noGuide = ServerMessage.parse("""{"t":"pose","seq":1,"space":"upright_norm","kps":[],"scores":[],"guide":null}""")
+        assertNull((noGuide as ServerMessage.Pose).pose.guide)
     }
 
     @Test fun parsesDownlinkMessages() {

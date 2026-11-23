@@ -5,13 +5,14 @@ import ai.klaisen.client.camera.CameraController
 import ai.klaisen.client.camera.Facing
 import ai.klaisen.client.net.LinkState
 import ai.klaisen.client.net.LinkStatus
-import ai.klaisen.client.net.StateMessage
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -33,18 +34,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-/** Full-bleed camera preview with the connection pill. (The routine HUD is phase 4.) */
+/** Full-bleed camera preview + the routine HUD (see [ai.klaisen.client.net.Hud]) + ▶/⏸. */
 @Composable
 fun StreamScreen(vm: StreamViewModel) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val link by vm.link.collectAsStateWithLifecycle()
     val state by vm.serverState.collectAsStateWithLifecycle()
+    val hud by vm.hud.collectAsStateWithLifecycle()
+    val cue by vm.cue.collectAsStateWithLifecycle()
+    val pose by vm.pose.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val cameraError by vm.cameraError.collectAsStateWithLifecycle()
     val controller = remember { CameraController(context) }
@@ -68,13 +74,21 @@ fun StreamScreen(vm: StreamViewModel) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        if (settings.showRig) {
+            RigOverlay(pose) {
+                vm.previewMapping(controller.previewRotation, mirror = controller.boundFacing == Facing.FRONT)
+            }
+        }
+        ToneFrame(hud.tone)
+        if (hud.paused) PausedVeil()
 
         Column(
             Modifier.safeDrawingPadding().padding(12.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ConnectionPill(link, settings.facing)
-            state?.let { RoutineLine(it) }
+            if (state != null || link.status == LinkStatus.STREAMING) PhaseCard(hud)
+            if (hud.rotateBanner) RotateBanner()
             (cameraError ?: link.message)?.let {
                 Text(
                     it,
@@ -88,14 +102,42 @@ fun StreamScreen(vm: StreamViewModel) {
             }
         }
 
-        Row(
-            Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        hud.bigCountdown?.let { Box(Modifier.align(Alignment.Center)) { BigCountdown(it) } }
+        Box(Modifier.align(Alignment.Center)) { CueToast(cue.takeIf { hud.summary == null }) }
+        hud.summary?.let {
+            Box(Modifier.align(Alignment.Center).padding(16.dp)) { SummaryCard(it) }
+        }
+
+        Column(
+            Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(16.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Button(
-                onClick = vm::disconnect,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC222826), contentColor = Color.White),
-            ) { Text(if (link.status == LinkStatus.FAILED) "Back" else "Disconnect") }
+            if (hud.progress != null || hud.score != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    hud.progress?.let { ProgressRing(it, hud.progressLabel, hud.tone) }
+                    Spacer(Modifier.weight(1f))
+                    hud.score?.let { ScoreCard(it, hud.angleLabel, hud.tone) }
+                }
+            }
+            if (hud.summary == null) hud.coachText?.let { CoachCard(it) }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                hud.control?.let { c ->
+                    Button(
+                        onClick = { vm.control(c) },
+                        enabled = link.status == LinkStatus.STREAMING,
+                        modifier = Modifier.height(64.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF00210F)),
+                    ) { Text(c.label, fontSize = 24.sp, fontWeight = FontWeight.SemiBold) }
+                }
+                Button(
+                    onClick = vm::disconnect,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC222826), contentColor = Color.White),
+                ) { Text(if (link.status == LinkStatus.FAILED) "Back" else "Disconnect") }
+            }
         }
     }
 }
@@ -119,8 +161,9 @@ private fun ConnectionPill(link: LinkState, facing: Facing) {
     ) {
         Box(Modifier.size(10.dp).clip(CircleShape).background(dot))
         val rtt = link.rttMs?.let { "rtt $it ms" } ?: "rtt —"
+        val glass = link.glassMs?.let { " · g2s $it ms" } ?: ""
         val details = if (link.status == LinkStatus.STREAMING) {
-            " · %.0f fps · %.1f Mbit/s · %s · skipped %d".format(link.fps, link.mbps, rtt, link.skipped)
+            " · %.0f fps · %.1f Mbit/s · %s%s · skipped %d".format(link.fps, link.mbps, rtt, glass, link.skipped)
         } else {
             ""
         }
@@ -130,26 +173,4 @@ private fun ConnectionPill(link: LinkState, facing: Facing) {
             style = MaterialTheme.typography.labelMedium,
         )
     }
-}
-
-/** Minimal echo of the engine state so the user can tell the Mac is listening. */
-@Composable
-private fun RoutineLine(s: StateMessage) {
-    val text = buildString {
-        append(s.status)
-        if (s.phase.isNotEmpty() && s.phase != "setup") {
-            append(" · ").append(s.phase)
-            if (s.setsTotal > 0) append(" ${s.setIndex + 1}/${s.setsTotal}")
-        }
-        if (s.paused) append(" · paused")
-    }
-    Text(
-        text,
-        color = Color.White,
-        style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0x80000000))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    )
 }

@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -18,6 +19,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
 enum class LinkStatus { IDLE, CONNECTING, STREAMING, RECONNECTING, FAILED }
@@ -31,6 +33,8 @@ data class LinkState(
     val sent: Long = 0,
     val message: String? = null,
     val server: String? = null,
+    /** Glass-to-score p50 (camera capture → HUD state on this phone), ms. */
+    val glassMs: Long? = null,
 )
 
 /**
@@ -46,6 +50,10 @@ data class LinkState(
 class StreamClient(
     private val scope: CoroutineScope,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
+    /** (REALTIME µs, UPTIME µs) — the two clocks CameraX may stamp frames with. */
+    private val captureClocks: () -> Pair<Long, Long> = {
+        SystemClock.elapsedRealtimeNanos() / 1000 to SystemClock.uptimeMillis() * 1000
+    },
     private val http: OkHttpClient = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(5, TimeUnit.SECONDS) // detect a vanished Mac
@@ -54,6 +62,7 @@ class StreamClient(
     private val gate = SendGate()
     private val backoff = Backoff()
     private val stats = LinkStats()
+    private val latency = GlassToScore()
     private val seq = AtomicLong(0)
     private val generation = AtomicLong(0)
 
@@ -73,12 +82,23 @@ class StreamClient(
     private val _events = MutableSharedFlow<EventMessage>(extraBufferCapacity = 32)
     val events: SharedFlow<EventMessage> = _events.asSharedFlow()
 
+    private val _pose = MutableStateFlow<PoseMessage?>(null)
+    val pose: StateFlow<PoseMessage?> = _pose.asStateFlow()
+
+    /** Coach voice clips (only sent when hello said `"audio": true`). */
+    private val _audio = MutableSharedFlow<AudioClip>(
+        extraBufferCapacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val audio: SharedFlow<AudioClip> = _audio.asSharedFlow()
+
     fun connect(url: String, hello: HelloMessage) {
         disconnect()
         this.url = url
         this.hello = hello
         backoff.reset()
         stats.reset()
+        latency.reset()
         tickerJob = scope.launch {
             while (true) {
                 publish()
@@ -97,6 +117,7 @@ class StreamClient(
         socket = null
         gate.reset()
         _serverState.value = null
+        _pose.value = null
         _link.value = LinkState()
     }
 
@@ -166,10 +187,24 @@ class StreamClient(
                     _link.value = _link.value.copy(status = LinkStatus.STREAMING, message = null, server = msg.session)
                 }
                 is ServerMessage.Ack -> gate.ack(msg.seq, clock())?.let { stats.onAck(it) }
-                is ServerMessage.State -> _serverState.value = msg.state
+                is ServerMessage.State -> {
+                    val (realtimeUs, uptimeUs) = captureClocks()
+                    latency.onState(msg.state.captureTsUs, realtimeUs, uptimeUs)
+                    _serverState.value = msg.state
+                }
                 is ServerMessage.Event -> _events.tryEmit(msg.event)
+                is ServerMessage.Pose -> _pose.value = msg.pose
                 is ServerMessage.Error -> _link.value = _link.value.copy(message = msg.message)
                 else -> Unit
+            }
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (!current()) return
+            try {
+                _audio.tryEmit(AudioClip.parse(bytes.toByteArray()))
+            } catch (e: ProtocolException) {
+                // not an audio clip this client understands: ignore, never fatal
             }
         }
 
@@ -221,6 +256,7 @@ class StreamClient(
             rttMs = stats.rttMedianMs(),
             skipped = stats.skipped,
             sent = stats.totalSent,
+            glassMs = latency.p50Ms(),
         )
     }
 }

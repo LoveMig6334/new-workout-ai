@@ -48,17 +48,23 @@ class Backoff(private val initialMs: Long = 500, private val maxMs: Long = 8000)
 }
 
 /**
- * Caps the sent frame rate below the camera's. Allows a frame once 80 % of the
- * period has passed, so a 30 fps cap passes every frame of a jittery 30 fps
- * camera while a 15 fps cap passes every other one.
+ * Caps the sent frame rate below the camera's — a token bucket, so it caps the
+ * AVERAGE rate and tolerates uneven delivery: a 30 fps cap passes every frame
+ * of a bursty 30 fps camera, a 15 fps cap every other one. (The old min-gap
+ * rule dropped ~10 % of the Xiaomi 13T Pro's 30 fps analysis frames, which
+ * arrive in bursts, at a 30 fps cap.)
  */
-class FpsThrottle(fps: Int) {
-    private val minGapMs = if (fps <= 0) 0.0 else 1000.0 / fps * 0.8
+class FpsThrottle(fps: Int, private val burst: Double = 2.0) {
+    private val periodMs = if (fps <= 0) 0.0 else 1000.0 / fps
+    private var credit = burst
     private var last = Long.MIN_VALUE
 
     fun allow(now: Long): Boolean {
-        if (last != Long.MIN_VALUE && now - last < minGapMs) return false
+        if (periodMs == 0.0) return true
+        if (last != Long.MIN_VALUE) credit = minOf(burst, credit + (now - last) / periodMs)
         last = now
+        if (credit < 1.0) return false
+        credit -= 1.0
         return true
     }
 }
@@ -159,3 +165,51 @@ data class PairingUrl(val scheme: String, val host: String, val port: Int, val t
         }
     }
 }
+
+/**
+ * Phone-side cost per stats window: how many frames the camera delivered and
+ * the mean time to pack (YUV → NV21) and JPEG-encode the ones that were sent.
+ * The server sees only what arrives; these say whether the PHONE is the limit.
+ */
+class EncodeTimings {
+    data class Window(val cameraFps: Double, val encoded: Int, val packMs: Double, val jpegMs: Double)
+
+    private var seen = 0
+    private var encoded = 0
+    private var packNs = 0L
+    private var jpegNs = 0L
+
+    @Synchronized fun onSeen() {
+        seen++
+    }
+
+    @Synchronized fun onEncoded(packNs: Long, jpegNs: Long) {
+        encoded++
+        this.packNs += packNs
+        this.jpegNs += jpegNs
+    }
+
+    /** Returns the window's numbers and starts a new window. */
+    @Synchronized fun drain(windowMs: Long): Window {
+        val w = Window(
+            cameraFps = if (windowMs > 0) seen * 1000.0 / windowMs else 0.0,
+            encoded = encoded,
+            packMs = if (encoded > 0) packNs / 1e6 / encoded else 0.0,
+            jpegMs = if (encoded > 0) jpegNs / 1e6 / encoded else 0.0,
+        )
+        seen = 0
+        encoded = 0
+        packNs = 0
+        jpegNs = 0
+        return w
+    }
+}
+
+/** One `KlaiSen/stats` logcat line (parsed by the Mac-side device checks). */
+fun statsLine(link: LinkState, w: EncodeTimings.Window, width: Int, height: Int, rotation: Int): String =
+    String.format(
+        java.util.Locale.ROOT,
+        "fps=%.1f mbps=%.1f rtt=%s skipped=%d sent=%d cam_fps=%.1f pack_ms=%.1f jpeg_ms=%.1f size=%dx%d rot=%d",
+        link.fps, link.mbps, link.rttMs?.toString() ?: "-", link.skipped, link.sent,
+        w.cameraFps, w.packMs, w.jpegMs, width, height, rotation,
+    )
