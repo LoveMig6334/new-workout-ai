@@ -120,6 +120,15 @@ def test_think_block_is_stripped_from_content():
     assert _client(t).generate(_hold(), exercise=NeckStretchLeft()) == "ยืดต่ออีกนิด"
 
 
+def test_male_particles_in_the_reply_are_made_female():
+    # The coach voice is female; a 9B model sometimes still says ครับ.
+    t = _Transport(content="ดึงศีรษะกลับมาให้ตรงนะครับ")
+    assert (
+        _client(t).generate(_hold(), exercise=NeckStretchLeft())
+        == "ดึงศีรษะกลับมาให้ตรงนะคะ"
+    )
+
+
 def test_reasoning_content_is_ignored_and_empty_content_is_empty_string():
     t = _Transport(
         response={

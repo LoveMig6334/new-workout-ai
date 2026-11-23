@@ -42,6 +42,7 @@ from feedback.prompt_th import (
     SYSTEM_TH_HOLD,
     build_hold_summary_prompt,
     build_live_prompt,
+    to_female_particles,
 )
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8001/v1"
@@ -282,7 +283,7 @@ class ThaiCoachLLM:
     ) -> str:
         body = self.build_request(payload, max_tokens=max_tokens, exercise=exercise)
         response = self._post(f"{self.url}/chat/completions", body, self._timeout)
-        return _message_text(response)
+        return to_female_particles(_message_text(response))
 
     def warmup(self):
         """One short request at app start: proves the endpoint answers and

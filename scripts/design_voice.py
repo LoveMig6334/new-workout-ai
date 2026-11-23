@@ -8,11 +8,18 @@ one. The chosen clip then becomes the fixed reference for cloning in
 
     uv run python scripts/design_voice.py                  # audition all candidates
     uv run python scripts/design_voice.py --takes 3        # 3 variations each
-    uv run python scripts/design_voice.py --only bright_female_coach
+    uv run python scripts/design_voice.py --only youthful_bright_coach
 
 Then listen (afplay voices/auditions/*.wav) and promote the winner:
 
-    uv run python scripts/design_voice.py --promote bright_female_coach_take2
+    uv run python scripts/design_voice.py --promote youthful_bright_coach_take2
+
+History: the first coach (2026-08-09, `bright_female_coach_take2`) was
+auditioned on a military drill command ("ตรงหน้าวันทยาหัตถ์ ยกอกอึบ!"), and
+since the promoted clip is the cloning reference, that stern delivery carried
+into every coach line and read as older. The 2026-11-22 round uses a friendly
+coaching line in the app's own register (ค่ะ/นะคะ, matching a female coach)
+and descriptions that pin age and timbre explicitly.
 """
 
 from __future__ import annotations
@@ -27,31 +34,38 @@ import numpy as np
 VOICES_DIR = Path("voices")
 AUDITION_DIR = VOICES_DIR / "auditions"
 
-# The line used for auditions — a real cue, long enough to judge energy.
-AUDITION_TEXT = "ตรงหน้าวันทยาหัตถ์ ยกอกอึบ! ทำความเคารพประทาณในพิธี"
+# The line used for auditions. The promoted clip is ALSO the cloning reference
+# (with this text as its transcript), so its delivery colours every coach line:
+# it must sound like the coach we want — friendly, upbeat, ค่ะ/นะคะ — mixing a
+# greeting, an instruction and praise so pitch range and energy are audible.
+AUDITION_TEXT = (
+    "สวัสดีค่ะ! พร้อมยืดเส้นกันหรือยังคะ ค่อย ๆ เอียงศีรษะไปทางซ้าย หายใจลึก ๆ นะคะ เยี่ยมมากเลยค่ะ!"
+)
 
 # Voice-design descriptions, structured the way VoxCPM2 responds best:
-# identity -> texture -> delivery/energy.
+# identity (with an explicit age) -> timbre/pitch -> delivery/energy. Only
+# positive descriptors: the model follows "light, sweet" far better than
+# negations like "not raspy".
 CANDIDATES: dict[str, str] = {
-    "bright_female_coach": (
-        "a young Thai female fitness instructor, bright and clear voice, "
-        "speaking with high energy and encouragement, upbeat and motivating"
+    "youthful_bright_coach": (
+        "a cheerful Thai woman in her early twenties, youthful light and sweet "
+        "voice with a clear bright timbre and medium-high pitch, speaking with a "
+        "warm smile and lively upbeat energy, crisp clean articulation"
     ),
-    "warm_female_coach": (
-        "a friendly Thai female wellness coach in her thirties, warm and "
-        "smooth voice, speaking cheerfully with lively encouraging energy"
+    "sweet_smiling_trainer": (
+        "a friendly young Thai female fitness trainer about twenty-two years old, "
+        "soft yet bright and clean voice, pleasant and easy on the ear, smiling "
+        "while she talks, energetic and encouraging"
     ),
-    "energetic_male_coach": (
-        "a Thai male personal trainer in his thirties, strong clear voice, "
-        "speaking with punchy motivating energy like cheering someone on"
+    "sparkly_cheer_coach": (
+        "a vibrant young Thai woman coaching like a cheerleader, light airy "
+        "youthful voice, bubbly and playful, bright sparkling tone, quick lively "
+        "pace full of positive energy"
     ),
-    "calm_female_guide": (
-        "a Thai female yoga instructor, gentle warm voice, speaking calmly "
-        "and positively with steady reassuring encouragement"
-    ),
-    "announcer_male": (
-        "a Thai male sports announcer, deep resonant voice, delivering lines "
-        "with rhythmic intensity and enthusiastic drive"
+    "young_radio_host": (
+        "a young Thai female radio host in her twenties, clear polished youthful "
+        "voice with a warm pleasant timbre, upbeat friendly delivery, smooth, "
+        "bright and lively"
     ),
 }
 

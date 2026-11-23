@@ -1,10 +1,29 @@
+import re
+
 from analysis.types import HoldAnalysis, LiveSnapshot, RuleViolation
 from exercises.base import Exercise
 
+# The coach speaks with a young female voice (voices/coach.wav), so the text must
+# use female polite particles. Without this the model defaulted to a male coach
+# and ended lines with ครับ under a female voice.
 SYSTEM_TH_HOLD = (
-    "คุณเป็นโค้ชยืดเหยียดที่ให้คำแนะนำกระชับและสุภาพ "
+    "คุณเป็นโค้ชยืดเหยียดผู้หญิง พูดจาสดใส เป็นกันเอง ให้คำแนะนำกระชับและสุภาพ "
+    "ลงท้ายประโยคด้วย ค่ะ หรือ นะคะ (ประโยคคำถามใช้ คะ) ห้ามใช้คำว่าครับ "
     "ตอบเป็นภาษาไทย 1-2 ประโยคเท่านั้น ไม่ใช้ Markdown ไม่ใช้บุลเล็ต ไม่ใช้ภาษาอังกฤษ"
 )
+
+_QUESTION_KRAP = re.compile(r"(ไหม|มั้ย|หรือยัง|หรือเปล่า|หรือไม่)\s*ครับ")
+
+
+def to_female_particles(text: str) -> str:
+    """Safety net behind SYSTEM_TH_HOLD: rewrite any male polite particle the
+    model still emits into the female form the coach's voice needs —
+    นะครับ→นะคะ, question ครับ→คะ, ครับผม/ครับ→ค่ะ. The pronoun ผม is left
+    alone on purpose: it also means "hair"."""
+    text = text.replace("ครับผม", "ค่ะ")
+    text = text.replace("นะครับ", "นะคะ")
+    text = _QUESTION_KRAP.sub(r"\1คะ", text)
+    return text.replace("ครับ", "ค่ะ")
 
 
 def _format_violations(vs: list[RuleViolation]) -> str:
