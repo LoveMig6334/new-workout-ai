@@ -278,6 +278,9 @@ class _Controls:
     def resume(self):
         self.calls.append("resume")
 
+    def set_language(self, code):
+        self.calls.append(code)
+
 
 def test_control_without_engine_returns_error(gw):
     ws = _open(gw)
@@ -296,6 +299,8 @@ def test_controls_reach_the_attached_engine(gw):
         for action in ("start", "pause", "resume"):
             ws.send(json.dumps({"t": "control", "action": action}))
         assert _wait_until(lambda: controls.calls == ["start", "pause", "resume"])
+        ws.send(json.dumps({"t": "control", "action": "language", "language": "en"}))
+        assert _wait_until(lambda: controls.calls[-1] == "en")
     finally:
         ws.close()
 

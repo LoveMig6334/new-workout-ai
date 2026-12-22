@@ -1,9 +1,11 @@
 import threading
 import time
+from dataclasses import replace
 
 import numpy as np
+import pytest
 
-from engine.engine import CUE_PHRASES, EngineConfig, EngineDeps, PipelineEngine
+from engine.engine import ALL_CUES, CUES, EngineConfig, EngineDeps, PipelineEngine
 from engine.events import EventKind
 from engine.session import SessionPaths
 from routine import RoutineConfig
@@ -222,6 +224,14 @@ def test_full_routine_emits_the_expected_event_sequence(tmp_path):
             if e.kind == EventKind.SET_COMPLETE.value and e.data["set_index"] == 0
         ]
         assert set0 and set0[0].data["in_target_ms"] > 0
+        # Smoothstep scoring: -35.5 deg is 0.5 deg off the LEFT target (inside
+        # the 5 deg dead zone) -> every scored frame is x1.0 -> 100/100. The
+        # RIGHT set (+35 target) is 70 deg off -> x0.0 -> 0/100.
+        assert set0[0].data["score"] == 100
+        assert set0[0].data["mean_multiplier"] == 1.0
+        assert snap.scoring.set_scores == (100, 0)
+        # The curve bounds ride on the snapshot so the phone guide can match them.
+        assert (snap.scoring.dead_zone_deg, snap.scoring.max_error_deg) == (5.0, 25.0)
         # Frame dedup: every other capture read repeats its timestamp, so
         # inference must run on strictly fewer frames than were read.
         assert poses[0].calls < captures[0].reads
@@ -586,9 +596,7 @@ def test_tts_load_step_reports_cue_cache_hits(tmp_path):
     try:
         _wait_ready(second)
         tts_step = next(s for s in second.snapshot().loading if s.name == "tts")
-        assert (
-            f"{len(CUE_PHRASES)}/{len(CUE_PHRASES)} cues from cache" in tts_step.detail
-        )
+        assert f"{len(ALL_CUES)}/{len(ALL_CUES)} cues from cache" in tts_step.detail
         assert calls == []  # every cue came from the disk cache
     finally:
         second.stop()
@@ -672,5 +680,127 @@ def test_audio_sink_failure_falls_back_to_the_mac(tmp_path):
         engine.set_audio_sink(boom)
         engine._play_audio(b"a", ".wav")
         assert played == [".wav"]
+    finally:
+        engine.stop()
+
+
+def test_live_line_is_spoken_and_cleared_before_the_other_side_starts(tmp_path):
+    """The phone and dashboard show `llm.last_text`; the left side's advice must
+    not still be up when the right hold begins."""
+    left_line = "ดีมากค่ะ ค้างไว้แบบนี้นะคะ"
+
+    class _LeftOnlyLLM(_FakeLLM):
+        def generate(self, payload, **kwargs):
+            if payload.exercise_name.endswith("right"):
+                time.sleep(0.5)  # no reply yet while the right side is held
+            return left_line
+
+    cfg = replace(_fast_config(tmp_path), live_first_delay_s=0.0)
+    engine = PipelineEngine(cfg, deps=_deps(make_llm=lambda: _LeftOnlyLLM()))
+    engine.start()
+    shown = {0: set(), 1: set()}
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and engine.snapshot().status != "finished":
+            snap = engine.snapshot()
+            if snap.routine.phase == "hold":
+                shown[snap.routine.set_index].add(snap.llm.last_text)
+            time.sleep(0.005)
+        spoken = [
+            e.message
+            for e in engine.events_since(0)
+            if e.kind == EventKind.TTS_SPEAK.value
+        ]
+    finally:
+        engine.stop()
+    assert left_line in shown[0]
+    assert shown[1] == {""}
+    assert left_line in spoken
+
+
+def test_both_languages_have_the_same_cues():
+    assert CUES["th"].keys() == CUES["en"].keys()
+
+
+def test_english_routine_speaks_and_prompts_in_english(tmp_path):
+    asked = []
+
+    class _LLM(_FakeLLM):
+        def generate(self, payload, **kwargs):
+            asked.append(payload.language)
+            return "Great, hold it just like that."
+
+    cfg = replace(_fast_config(tmp_path), live_first_delay_s=0.0, language="en")
+    engine = PipelineEngine(cfg, deps=_deps(make_llm=lambda: _LLM()))
+    engine.start()
+    try:
+        _wait_ready(engine)
+        assert engine.snapshot().voice.language == "en"
+        engine.begin_routine()
+        _run_to_completion(engine)
+        events = engine.events_since(0)
+    finally:
+        engine.stop()
+    assert set(asked) == {"en"}
+    spoken = [e.message for e in events if e.kind in ("tts_cue", "tts_speak")]
+    assert CUES["en"]["start_left"] in spoken and CUES["en"]["done"] in spoken
+    results = [e.message for e in events if e.kind == "set_complete"]
+    assert results == ["Set 1: 100/100", "Set 2: 0/100"]
+    assert not any("\u0e00" <= c <= "\u0e7f" for c in "".join(spoken + results))
+
+
+def test_language_can_be_switched_while_the_engine_runs(tmp_path):
+    engine = PipelineEngine(_fast_config(tmp_path), deps=_deps())
+    engine.start()
+    try:
+        _wait_ready(engine)
+        assert engine.language == "th"
+        seq = engine.snapshot().seq
+        engine.set_language("en")
+        snap = engine.snapshot()  # visible at once, not on the next frame
+        assert (engine.language, snap.voice.language) == ("en", "en")
+        assert snap.seq > seq  # the phone is only sent snapshots with a new seq
+        engine.set_language("en")  # idempotent: announced once
+        engine.begin_routine()
+        _run_to_completion(engine)
+        engine.set_language("th")  # after the end there is no frame loop
+        assert engine.snapshot().voice.language == "th"
+        with pytest.raises(ValueError):
+            engine.set_language("fr")
+        cues = [e.message for e in engine.events_since(0) if e.kind == "tts_cue"]
+    finally:
+        engine.stop()
+    assert cues.count(CUES["en"]["language"]) == 1
+    assert CUES["en"]["start_left"] in cues and CUES["th"]["start_left"] not in cues
+
+
+def test_a_late_reply_in_the_old_language_is_not_shown(tmp_path):
+    release = threading.Event()
+
+    class _SlowLLM(_FakeLLM):
+        def generate(self, payload, **kwargs):
+            release.wait(5.0)
+            return "ดีมากค่ะ"
+
+    cfg = replace(_fast_config(tmp_path), live_first_delay_s=0.0)
+    engine = PipelineEngine(cfg, deps=_deps(make_llm=lambda: _SlowLLM()))
+    engine.start()
+    try:
+        _wait_ready(engine)
+        engine.begin_routine()
+        deadline = time.monotonic() + 5.0
+        while engine.snapshot().llm.submits == 0 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        engine.set_language("en")
+        release.set()
+        while engine.snapshot().llm.results == 0 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert engine.snapshot().llm.results >= 1
+        first = next(e for e in engine.events_since(0) if e.kind == "llm_result")
+        assert first.message == "ดีมากค่ะ"  # still in the log
+        spoken = [e.message for e in engine.events_since(0) if e.kind == "tts_speak"]
+        assert "ดีมากค่ะ" not in spoken
     finally:
         engine.stop()

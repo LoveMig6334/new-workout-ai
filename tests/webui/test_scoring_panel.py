@@ -1,4 +1,4 @@
-from webui.components.scoring import budget_line, score_rows, tilt_gauge
+from webui.components.scoring import score_line, tilt_gauge
 
 
 def test_gauge_places_the_needle_at_the_measured_angle():
@@ -23,26 +23,12 @@ def test_gauge_handles_a_nan_measurement():
     assert fig.layout.annotations
 
 
-def test_score_rows_are_thai_labelled_with_their_budgets():
-    rows = score_rows({"duration": 42, "precision": 24, "stability": 18})
-    assert rows == [
-        ("ระยะเวลา", 42, 50),
-        ("ความแม่นยำ", 24, 30),
-        ("ความนิ่ง", 18, 20),
-    ]
+def test_score_line_shows_the_set_score_and_this_frames_multiplier():
+    assert score_line(76, 0.84375) == "คะแนนเซ็ต 76/100 · ตัวคูณตอนนี้ ×0.84"
 
 
-def test_score_rows_default_missing_components_to_zero():
-    assert score_rows({}) == [
-        ("ระยะเวลา", 0, 50),
-        ("ความแม่นยำ", 0, 30),
-        ("ความนิ่ง", 0, 20),
-    ]
-
-
-def test_budget_line_joins_the_three_components_on_one_line():
-    line = budget_line({"duration": 42, "precision": 24, "stability": 18})
-    assert line == "ระยะเวลา 42/50 · ความแม่นยำ 24/30 · ความนิ่ง 18/20"
+def test_score_line_shows_a_dash_when_the_frame_is_not_scored():
+    assert score_line(0, float("nan")) == "คะแนนเซ็ต 0/100 · ตัวคูณตอนนี้ —"
 
 
 def test_measurement_line_shows_the_detected_tilt_before_calibration():

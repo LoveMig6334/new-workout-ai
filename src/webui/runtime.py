@@ -36,6 +36,9 @@ EXERCISE_CHOICES = (
 )
 
 
+LANGUAGE_LABELS = {"th": "ไทย", "en": "English"}
+
+
 def _runs_dir() -> Path:
     return Path(os.getenv(RUNS_DIR_ENV, "runs"))
 
@@ -50,6 +53,7 @@ def _config_from_state() -> EngineConfig:
             else 0
         ),
         tts=st.session_state["tts"],
+        language=st.session_state["language"],
         exercise_key=st.session_state["exercise_key"],
         enable_3d=st.session_state["enable_3d"],
         runs_dir=_runs_dir(),
@@ -132,6 +136,7 @@ def init_state() -> None:
     # the demo phone. Adjust in the bar if a different phone disagrees.
     st.session_state.setdefault("ip_rotate", 270)
     st.session_state.setdefault("tts", "voxcpm")
+    st.session_state.setdefault("language", "th")
     st.session_state.setdefault("exercise_key", "neck_stretch")
     st.session_state.setdefault("enable_3d", False)  # MotionBERT is out of the demo
     st.session_state.setdefault("engine", None)
@@ -160,11 +165,17 @@ def release_engine() -> None:
     get_engine.clear()
 
 
+def _on_language_change() -> None:
+    engine = current_engine()
+    if engine is not None:
+        engine.set_language(st.session_state["language"])
+
+
 def render_control_bar():
     """Draw the top bar — Start/Stop · camera | ip | Exercise | Voice model ·
-    Status — and return the live engine (None until it is built)."""
+    Coach voice · Status — and return the live engine (None until it is built)."""
     cols = st.columns(
-        [0.85, 0.75, 1.0, 1.45, 0.8, 1.45, 1.0, 1.9], vertical_alignment="bottom"
+        [0.85, 0.75, 1.0, 1.35, 0.8, 1.35, 1.0, 0.95, 1.8], vertical_alignment="bottom"
     )
 
     with cols[2]:
@@ -203,8 +214,23 @@ def render_control_bar():
         )
     with cols[6]:
         st.selectbox("Voice model", options=["voxcpm", "gemini"], key="tts")
-
     engine = current_engine()
+    with cols[7]:
+        # The engine owns the language once it exists: the phone can change it
+        # too, so the widget follows the engine (render_status() reruns the page
+        # when they differ).
+        if engine is not None:
+            st.session_state["language"] = engine.language
+        st.selectbox(
+            "Coach voice",
+            options=list(LANGUAGE_LABELS),
+            format_func=LANGUAGE_LABELS.get,
+            key="language",
+            on_change=_on_language_change,
+            help="Language the coach speaks and writes. Works at any time, also "
+            "from the phone; the next line uses it.",
+        )
+
     snap = engine.snapshot() if engine is not None else None
     # Start is a two-phase button: with no engine it builds one (model load);
     # with a ready engine it begins the routine. It is disabled while loading,
@@ -243,7 +269,7 @@ def render_control_bar():
             release_engine()
             engine = None
 
-    with cols[7]:
+    with cols[8]:
         render_status()
 
     return engine
@@ -270,7 +296,10 @@ def render_status() -> None:
     )
 
     if snap is not None and snap.status == "loading":
-        with st.status("Loading models…", expanded=True):
+        busy = [s.name for s in snap.loading if s.status in ("pending", "loading")]
+        waiting = snap.camera.source == "phone" and busy == ["camera"]
+        title = "Waiting for the phone…" if waiting else "Loading models…"
+        with st.status(title, expanded=not waiting):  # keep the QR in view
             for step in snap.loading:
                 icon, _ = status_pill(step.status)
                 st.write(f"{icon} **{step.name}** — {step.status} {step.detail}")
@@ -289,8 +318,11 @@ def render_status() -> None:
         )
 
     # The Start button's `disabled` flag lives outside this fragment; rerun the
-    # whole page once when loading finishes so it re-enables.
+    # whole page when loading finishes so it re-enables, and when a disconnected
+    # phone sends the engine back to waiting.
+    if engine is not None and engine.language != st.session_state["language"]:
+        st.rerun()  # changed from the phone; the picker lives outside this fragment
     if status != st.session_state["last_status"]:
         st.session_state["last_status"] = status
-        if status in ("ready", "error"):
+        if status in ("loading", "ready", "error"):
             st.rerun()

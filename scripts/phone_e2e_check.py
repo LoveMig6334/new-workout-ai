@@ -10,6 +10,8 @@ with rotation=90, like a portrait phone). Then it:
      status still "running", the routine clock frozen
   3. reconnects and presses ▶ from the phone (resume) → the routine finishes
      all sets
+  4. disconnects like the app's button → expects the pairing screen and a new,
+     empty session; pairs again → ready without reloading the models
 and reports link + pipeline timings (fps, pose ms, server decode ms, ack RTT).
 
     uv run python scripts/phone_e2e_check.py                    # 4 sets x 5 s, silent
@@ -217,7 +219,7 @@ def main(argv=None) -> int:
 
         t2 = threading.Thread(
             target=sim2.run,
-            kwargs={"stop": stop2, "on_connected": on_connected},
+            kwargs={"stop": stop2, "on_connected": on_connected, "goodbye": True},
             daemon=True,
         )
         t2.start()
@@ -257,8 +259,38 @@ def main(argv=None) -> int:
             "phone received state updates over the downlink",
             f"{len(states)} state msgs; last phase {states[-1]['phase'] if states else '—'}",
         )
+
+        print("[e2e] 4. disconnect on the phone → QR screen, then pair again")
+        first_session = engine.session().session_id
+        t_bye = time.monotonic()
         stop2.set()
         t2.join(timeout=5)
+        back = wait(lambda: engine.snapshot().status == "loading", 10)
+        snap = engine.snapshot()
+        check(
+            back and snap.camera.client is None and snap.camera.frame_seq == 0,
+            "Disconnect → back to the pairing screen",
+            f"{time.monotonic() - t_bye:.1f} s",
+        )
+        check(
+            engine.session().session_id != first_session
+            and not snap.scoring.set_scores
+            and snap.routine.t0 is None,
+            "the next session starts empty",
+        )
+        stop3 = threading.Event()
+        sim3 = make_sim()
+        t3 = threading.Thread(target=sim3.run, kwargs={"stop": stop3}, daemon=True)
+        t_pair = time.monotonic()
+        t3.start()
+        check(
+            wait(lambda: engine.snapshot().status == "ready", 10),
+            "pairing again is ready without reloading",
+            f"{time.monotonic() - t_pair:.1f} s",
+        )
+        check(wait(lambda: engine.snapshot().camera.fps > 0, 5), "and streams video")
+        stop3.set()
+        t3.join(timeout=5)
 
         fps = [f for f, _ in samples if f > 0]
         pose_ms = [m for _, m in samples if m > 0]

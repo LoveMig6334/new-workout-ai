@@ -5,18 +5,18 @@ from exercises.neck_stretch import NeckStretchLeft
 from feedback.prompt_th import build_hold_summary_prompt, build_live_prompt
 
 
-def test_build_live_prompt_uses_exercise_template():
+def test_build_live_prompt_asks_for_the_one_correction_and_nothing_else():
     ex = NeckStretchLeft()
     snap = LiveSnapshot(
         exercise_name=ex.name,
-        state=HoldState.HOLDING,
+        state=HoldState.DRIFTED,
         progress_ratio=0.5,
         current_violations=[RuleViolation("head_lateral_tilt", 0.3, "เอียงเพิ่ม")],
     )
     text = build_live_prompt(snap, ex)
-    assert ex.display_th in text
-    assert "50%" in text
-    assert "เอียงเพิ่ม" in text
+    assert "เอียงเพิ่มนะคะ" in text
+    # Status numbers and English state names used to be read out loud.
+    assert "50%" not in text and "drifted" not in text
 
 
 def test_build_summary_prompt_uses_exercise_template():
@@ -24,15 +24,33 @@ def test_build_summary_prompt_uses_exercise_template():
     analysis = HoldAnalysis(
         exercise_name=ex.name,
         score=82,
-        components={"duration": 50, "precision": 22, "stability": 10},
         violations=[],
-        in_target_ms=20_000,
+        in_target_ms=20_400,
         drift_count=1,
+        mean_multiplier=0.82,
+        valid_ratio=0.95,
     )
     text = build_hold_summary_prompt(analysis, ex)
     assert ex.display_th in text
-    assert "82" in text
-    assert "50/50" in text
+    assert "แปดสิบสองคะแนน" in text  # the draft the model rewords
+    assert "ระยะเวลา" not in text and "/50" not in text  # old 50/30/20 budget gone
+    assert "วัดได้" not in text  # measurable set: no low-evidence note
+
+
+def test_build_summary_prompt_notes_a_set_that_was_hard_to_measure():
+    ex = NeckStretchLeft()
+    analysis = HoldAnalysis(
+        exercise_name=ex.name,
+        score=40,
+        violations=[],
+        in_target_ms=5_000,
+        drift_count=0,
+        mean_multiplier=0.4,
+        valid_ratio=0.5,
+        measurable=False,
+    )
+    text = build_hold_summary_prompt(analysis, ex)
+    assert "วัดได้เพียง 50%" in text
 
 
 def test_build_live_prompt_handles_no_violations():

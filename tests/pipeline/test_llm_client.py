@@ -14,6 +14,7 @@ from analysis.types import HoldAnalysis, HoldState, LiveSnapshot, RuleViolation
 from exercises.neck_stretch import NeckStretchLeft
 from feedback import llm as llm_mod
 from feedback.llm import LLMServerError, ThaiCoachLLM, ensure_server, start_server
+from feedback.coach_rules import fallback_line
 from feedback.prompt_th import SYSTEM_TH_HOLD
 
 
@@ -21,7 +22,7 @@ def _hold():
     return HoldAnalysis(
         exercise_name="neck_stretch_left",
         score=88,
-        components={"duration": 50, "precision": 25, "stability": 13},
+        mean_multiplier=0.8,
         violations=[],
         in_target_ms=20_000,
         drift_count=1,
@@ -71,7 +72,7 @@ def test_generate_posts_chat_completion_with_thinking_off():
     t = _Transport()
     c = _client(t)
     text = c.generate(_live(), max_tokens=64, exercise=NeckStretchLeft())
-    assert text == "ค้างไว้แบบนี้ ดีมาก"
+    assert text == "ค้างไว้แบบนี้ ดีมากนะคะ"  # spoken lines end politely
     url, body, timeout = t.calls[0]
     assert url == "http://127.0.0.1:9999/v1/chat/completions"
     assert body["model"] == "test-model"
@@ -117,7 +118,7 @@ def test_frame_kwarg_is_accepted_and_ignored():
 
 def test_think_block_is_stripped_from_content():
     t = _Transport(content="<think>reasoning…</think>\nยืดต่ออีกนิด")
-    assert _client(t).generate(_hold(), exercise=NeckStretchLeft()) == "ยืดต่ออีกนิด"
+    assert _client(t).generate(_hold(), exercise=NeckStretchLeft()) == "ยืดต่ออีกนิดนะคะ"
 
 
 def test_male_particles_in_the_reply_are_made_female():
@@ -129,7 +130,7 @@ def test_male_particles_in_the_reply_are_made_female():
     )
 
 
-def test_reasoning_content_is_ignored_and_empty_content_is_empty_string():
+def test_reasoning_content_is_ignored_and_empty_content_becomes_the_safe_line():
     t = _Transport(
         response={
             "choices": [
@@ -143,7 +144,14 @@ def test_reasoning_content_is_ignored_and_empty_content_is_empty_string():
             ]
         }
     )
-    assert _client(t).generate(_hold(), exercise=NeckStretchLeft()) == ""
+    ex = NeckStretchLeft()
+    assert _client(t).generate(_hold(), exercise=ex) == fallback_line(_hold(), ex)
+
+
+def test_a_reply_about_another_body_part_is_replaced_by_the_safe_line():
+    t = _Transport(content="ดึงเข่าขวาเข้าหาอกให้ลึกขึ้นอีกนิดค่ะ")
+    ex = NeckStretchLeft()
+    assert _client(t).generate(_live(), exercise=ex) == fallback_line(_live(), ex)
 
 
 def test_malformed_completion_raises_server_error():

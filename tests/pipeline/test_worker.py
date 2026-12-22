@@ -18,7 +18,7 @@ def make_hold(idx: int) -> HoldAnalysis:
     return HoldAnalysis(
         exercise_name="neck_stretch_left",
         score=80,
-        components={"duration": 40, "precision": 25, "stability": 15},
+        mean_multiplier=0.8,
         violations=[],
         in_target_ms=20_000,
         drift_count=idx,
@@ -57,5 +57,24 @@ def test_worker_drops_stale_submissions():
             time.sleep(0.05)
         assert llm.calls <= 2
         assert w.latest() == "feedback for rep 4"
+    finally:
+        w.stop()
+
+
+def test_latest_for_only_answers_for_the_payload_that_was_submitted():
+    class _Echo:
+        def generate(self, payload):
+            return f"reply to {payload[0]}"
+
+    first, second = ["live"], ["live"]  # equal, but not the same request
+    w = LLMWorker(_Echo())
+    w.start()
+    try:
+        w.submit(first)
+        deadline = time.monotonic() + 2.0
+        while w.latest_for(first) is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert w.latest_for(first) == "reply to live"
+        assert w.latest_for(second) is None
     finally:
         w.stop()

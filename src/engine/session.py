@@ -52,6 +52,15 @@ class SessionPaths:
         (root / "audio").mkdir(parents=True, exist_ok=True)
         return cls(root=root, session_id=sid)
 
+    def next(self) -> "SessionPaths":
+        """A fresh session beside this one."""
+        base = sid = datetime.now().strftime(_ID_FORMAT)
+        n = 1
+        while (self.root.parent / sid).exists():  # two within one second
+            n += 1
+            sid = f"{base}-{n}"
+        return SessionPaths.create(self.root.parent, session_id=sid)
+
     def write_manifest(self, data: dict) -> None:
         self.manifest_path.write_text(
             json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"

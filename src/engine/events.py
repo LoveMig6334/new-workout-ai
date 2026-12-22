@@ -50,6 +50,7 @@ class EventKind(str, Enum):
     TTS_CUE = "tts_cue"
     TTS_SPEAK = "tts_speak"
     AUDIO_SAVED = "audio_saved"
+    LANGUAGE_CHANGED = "language_changed"
     ERROR = "error"
 
 
@@ -108,6 +109,14 @@ class EventLog:
         """Set t=0 for `elapsed_s`. Called when the routine actually starts."""
         with self._lock:
             self._origin = ts
+
+    def start_session(self, path: Optional[Path] = None) -> None:
+        """Begin an empty log for a new session, written to `path`. `seq` keeps
+        counting, so a reader polling `since(seq)` misses nothing."""
+        with self._lock:
+            self._events.clear()
+            self._origin = None
+            self._path = Path(path) if path else None
 
     def append(
         self,

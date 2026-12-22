@@ -2,7 +2,9 @@ package ai.klaisen.client.ui
 
 import ai.klaisen.client.net.Hud
 import ai.klaisen.client.net.HudSummary
+import ai.klaisen.client.net.HudText
 import ai.klaisen.client.net.HudTone
+import ai.klaisen.client.net.Lang
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +37,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -50,6 +54,27 @@ fun toneColor(t: HudTone): Color = when (t) {
     HudTone.GOOD -> Accent
     HudTone.OFF -> Danger
     HudTone.NEUTRAL -> Color.White
+}
+
+/** ไทย / English: what the coach speaks and this screen shows. */
+@Composable
+fun LanguageSwitch(current: Lang, enabled: Boolean, onPick: (Lang) -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(50)).background(Scrim).padding(4.dp)) {
+        Lang.entries.forEach { lang ->
+            val on = lang == current
+            Text(
+                lang.label,
+                color = if (on) Color(0xFF00210F) else Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (on) Accent else Color.Transparent)
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { if (!on) onPick(lang) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
+    }
 }
 
 /** Coloured frame around the whole preview: green = in target, red = off. */
@@ -70,9 +95,9 @@ fun PhaseCard(hud: Hud) {
 }
 
 @Composable
-fun RotateBanner() {
+fun RotateBanner(t: HudText) {
     Text(
-        "กรุณาหันหน้าเข้าหากล้อง",
+        t.faceCamera,
         color = Color.Black,
         fontSize = 22.sp,
         fontWeight = FontWeight.SemiBold,
@@ -118,13 +143,13 @@ fun ProgressRing(progress: Float, label: String?, tone: HudTone, diameter: Dp = 
 }
 
 @Composable
-fun ScoreCard(score: Int, angle: String?, tone: HudTone) {
+fun ScoreCard(t: HudText, score: Int, angle: String?, tone: HudTone) {
     Column(
         Modifier.clip(RoundedCornerShape(12.dp)).background(Scrim).padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.End,
     ) {
         Text("$score", color = toneColor(tone), fontSize = 52.sp, fontWeight = FontWeight.Bold)
-        Text("คะแนน", color = Color(0xFFD0D8D4), fontSize = 14.sp)
+        Text(t.score, color = Color(0xFFD0D8D4), fontSize = 14.sp)
         angle?.let { Text(it, color = Color.White, fontSize = 18.sp) }
     }
 }
@@ -145,29 +170,29 @@ fun CoachCard(text: String) {
 }
 
 @Composable
-fun PausedVeil() {
+fun PausedVeil(t: HudText) {
     Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
-        Text("หยุดชั่วคราว", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold)
+        Text(t.paused, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
-fun SummaryCard(s: HudSummary) {
+fun SummaryCard(t: HudText, s: HudSummary) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xE6161A18)).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("สรุปผล", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+        Text(t.summary, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         Text("${s.average}", color = Accent, fontSize = 72.sp, fontWeight = FontWeight.Bold)
-        Text("คะแนนเฉลี่ย", color = Color(0xFFD0D8D4), fontSize = 16.sp)
+        Text(t.averageScore, color = Color(0xFFD0D8D4), fontSize = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             s.setScores.forEachIndexed { i, v ->
                 Column(
                     Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF222826)).padding(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("เซ็ต ${i + 1}", color = Color(0xFFA9B4AF), fontSize = 14.sp)
+                    Text(t.set(i + 1), color = Color(0xFFA9B4AF), fontSize = 14.sp)
                     Text("$v", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
                 }
             }

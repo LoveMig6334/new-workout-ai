@@ -5,7 +5,9 @@ import ai.klaisen.client.camera.CameraController
 import ai.klaisen.client.camera.Facing
 import ai.klaisen.client.net.LinkState
 import ai.klaisen.client.net.LinkStatus
+import android.app.Activity
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,12 +34,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -53,6 +59,7 @@ fun StreamScreen(vm: StreamViewModel) {
     val pose by vm.pose.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val cameraError by vm.cameraError.collectAsStateWithLifecycle()
+    val clean by vm.clean.collectAsStateWithLifecycle()
     val controller = remember { CameraController(context) }
     val previewView = remember {
         PreviewView(context).apply {
@@ -71,24 +78,48 @@ fun StreamScreen(vm: StreamViewModel) {
         onDispose { controller.unbind() }
     }
     DisposableEffect(Unit) { onDispose { controller.shutdown() } }
+    // Clean view hides the status / navigation bars too (swipe shows them briefly).
+    DisposableEffect(clean) {
+        val window = (context as? Activity)?.window
+        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (clean) {
+            bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            bars?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // Long-press anywhere toggles the clean view (camera + skeleton + guide, no text).
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .pointerInput(Unit) { detectTapGestures(onLongPress = { vm.toggleClean() }) },
+    ) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         if (settings.showRig) {
-            RigOverlay(pose) {
+            RigOverlay(pose, showHint = !clean, text = hud.lang.text) {
                 vm.previewMapping(controller.previewRotation, mirror = controller.boundFacing == Facing.FRONT)
             }
         }
+        if (clean) return@Box
         ToneFrame(hud.tone)
-        if (hud.paused) PausedVeil()
+        if (hud.paused) PausedVeil(hud.lang.text)
 
         Column(
             Modifier.safeDrawingPadding().padding(12.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ConnectionPill(link, settings.facing)
-            if (state != null || link.status == LinkStatus.STREAMING) PhaseCard(hud)
-            if (hud.rotateBanner) RotateBanner()
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) {
+                    if (state != null || link.status == LinkStatus.STREAMING) PhaseCard(hud)
+                }
+                if (hud.canSwitchLang) {
+                    LanguageSwitch(hud.lang, enabled = link.status == LinkStatus.STREAMING) { vm.setLanguage(it) }
+                }
+            }
+            if (hud.rotateBanner) RotateBanner(hud.lang.text)
             (cameraError ?: link.message)?.let {
                 Text(
                     it,
@@ -105,7 +136,7 @@ fun StreamScreen(vm: StreamViewModel) {
         hud.bigCountdown?.let { Box(Modifier.align(Alignment.Center)) { BigCountdown(it) } }
         Box(Modifier.align(Alignment.Center)) { CueToast(cue.takeIf { hud.summary == null }) }
         hud.summary?.let {
-            Box(Modifier.align(Alignment.Center).padding(16.dp)) { SummaryCard(it) }
+            Box(Modifier.align(Alignment.Center).padding(16.dp)) { SummaryCard(hud.lang.text, it) }
         }
 
         Column(
@@ -116,7 +147,7 @@ fun StreamScreen(vm: StreamViewModel) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                     hud.progress?.let { ProgressRing(it, hud.progressLabel, hud.tone) }
                     Spacer(Modifier.weight(1f))
-                    hud.score?.let { ScoreCard(it, hud.angleLabel, hud.tone) }
+                    hud.score?.let { ScoreCard(hud.lang.text, it, hud.angleLabel, hud.tone) }
                 }
             }
             if (hud.summary == null) hud.coachText?.let { CoachCard(it) }
@@ -131,7 +162,7 @@ fun StreamScreen(vm: StreamViewModel) {
                         enabled = link.status == LinkStatus.STREAMING,
                         modifier = Modifier.height(64.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF00210F)),
-                    ) { Text(c.label, fontSize = 24.sp, fontWeight = FontWeight.SemiBold) }
+                    ) { Text(c.label(hud.lang.text), fontSize = 24.sp, fontWeight = FontWeight.SemiBold) }
                 }
                 Button(
                     onClick = vm::disconnect,

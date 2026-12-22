@@ -12,17 +12,23 @@ from __future__ import annotations
 import io
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Optional, Protocol
+
+import numpy as np
 
 _GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
 _GEMINI_VOICE = "Kore"  # multilingual prebuilt voice; handles Thai
 _SAMPLE_RATE = 24000  # Gemini TTS returns 24kHz 16-bit mono PCM
 _SAY_VOICE = "Kanya"  # macOS th_TH voice
+_SAY_VOICE_EN = "Samantha"  # Kanya cannot read English
+_THAI = re.compile(r"[\u0E00-\u0E7F]")
 
 
 def _pcm_to_wav(pcm: bytes, sample_rate: int = _SAMPLE_RATE) -> bytes:
@@ -36,18 +42,55 @@ def _pcm_to_wav(pcm: bytes, sample_rate: int = _SAMPLE_RATE) -> bytes:
     return buf.getvalue()
 
 
+def _read_wav(audio: bytes) -> Optional[tuple[np.ndarray, int]]:
+    """16-bit mono samples + rate, or None for anything else."""
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as wf:
+            if wf.getsampwidth() != 2 or wf.getnchannels() != 1:
+                return None
+            pcm = wf.readframes(wf.getnframes())
+            return np.frombuffer(pcm, dtype=np.int16), wf.getframerate()
+    except (wave.Error, EOFError):
+        return None
+
+
+def clip_seconds(audio: bytes) -> float:
+    """Clip length; 0.0 when the bytes are not a readable WAV."""
+    wav = _read_wav(audio)
+    return len(wav[0]) / wav[1] if wav else 0.0
+
+
+def trim_silence(audio: bytes, lead_s: float = 0.05, tail_s: float = 0.12) -> bytes:
+    """Cut the silence VoxCPM2 leaves around short phrases (its "สอง" was 0.5 s
+    of speech in a 2.9 s clip, which broke the 1 s countdown). Anything that is
+    not a 16-bit mono WAV, or has no speech in it, is returned unchanged."""
+    wav = _read_wav(audio)
+    if wav is None or not len(wav[0]):
+        return audio
+    samples, rate = wav
+    level = np.abs(samples.astype(np.int32))
+    loud = np.flatnonzero(level > max(330, 0.04 * int(level.max())))
+    if not len(loud):
+        return audio
+    start = max(0, int(loud[0]) - int(lead_s * rate))
+    end = min(len(samples), int(loud[-1]) + 1 + int(tail_s * rate))
+    return _pcm_to_wav(samples[start:end].tobytes(), sample_rate=rate)
+
+
 class SpeechSynthesizer(Protocol):
     """What TTSWorker needs from an engine — GeminiTTS or VoxCPMTTS."""
 
     def synthesize(self, text: str) -> tuple[bytes, str]: ...
 
 
-def synthesize_say(text: str, voice: str = _SAY_VOICE) -> bytes:
+def synthesize_say(text: str, voice: Optional[str] = None) -> bytes:
     """Offline macOS `say` synthesis. Returns AIFF bytes.
 
     Shared by every engine as the last-resort fallback so the demo never goes
     mute when a network call or a model load fails.
     """
+    if voice is None:
+        voice = _SAY_VOICE if _THAI.search(text) else _SAY_VOICE_EN
     with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as f:
         path = f.name
     try:
@@ -137,7 +180,8 @@ class TTSWorker:
     - Cue channel: FIFO queue of pre-synthesized (bytes, suffix) clips. Never
       dropped; checked before feedback so cues win at scheduling boundaries.
     - Feedback channel: a single pending text (drop-stale, like LLMWorker).
-      Synthesized in the worker thread and played only when no cue is queued.
+      Synthesized in the worker thread and played only when no cue is queued,
+      and only if it ends before its `finish_by` time.
     One clip plays at a time (afplay is blocking in the worker), so audio never
     overlaps.
     """
@@ -162,9 +206,11 @@ class TTSWorker:
         self._cv = threading.Condition(self._lock)
         # key -> (audio, suffix, text)
         self._cue_cache: dict[str, tuple[bytes, str, str]] = {}
-        # (key, audio, suffix, text)
-        self._cue_queue: list[tuple[str, bytes, str, str]] = []
+        # (key, audio, suffix, text, latest monotonic start or None)
+        self._cue_queue: list[tuple[str, bytes, str, str, Optional[float]]] = []
         self._pending_feedback_text: Optional[str] = None
+        self._pending_finish_by: Optional[float] = None
+        self._generation = 0  # bumped by clear(): older clips are not played
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
@@ -207,6 +253,7 @@ class TTSWorker:
                         stem.with_suffix(suffix).write_bytes(audio)
                     except OSError as e:  # cache is best-effort
                         print(f"[tts] cue cache write failed: {e}")
+            audio = trim_silence(audio)  # the disk cache keeps the raw clip
             self._cue_cache[key] = (audio, suffix, text)
             if self._on_clip is not None:
                 self._on_clip(audio, suffix, "cue", text, key)
@@ -217,19 +264,42 @@ class TTSWorker:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def play_cue(self, key: str) -> None:
+    def play_cue(self, key: str, max_delay_s: Optional[float] = None) -> None:
+        """Queue a cue. With `max_delay_s`, it is skipped if it could not start
+        in time (a countdown number is wrong once its second has passed)."""
         with self._cv:
             clip = self._cue_cache.get(key)
             if clip is not None:
-                self._cue_queue.append((key, clip[0], clip[1], clip[2]))
+                start_by = (
+                    None if max_delay_s is None else time.monotonic() + max_delay_s
+                )
+                self._cue_queue.append((key, clip[0], clip[1], clip[2], start_by))
                 self._cv.notify()
 
-    def submit_feedback(self, text: str) -> None:
+    def submit_feedback(self, text: str, finish_by: Optional[float] = None) -> None:
+        """Speak a coaching line. With `finish_by` (monotonic), a line that
+        would still be playing at that time is dropped, so it never delays the
+        next cue."""
         if not text:
             return
         with self._cv:
             self._pending_feedback_text = text  # newer overwrites older
+            self._pending_finish_by = finish_by
             self._cv.notify()
+
+    def clear(self) -> None:
+        """Drop everything not playing yet, including a line being synthesized."""
+        with self._cv:
+            self._generation += 1
+            self._cue_queue.clear()
+            self._pending_feedback_text = None
+
+    def _feedback_audio(self, text: str) -> tuple[bytes, str]:
+        for audio, suffix, cached in self._cue_cache.values():
+            if cached == text:  # a standard line: no synthesis wait
+                return audio, suffix
+        audio, suffix = self._tts.synthesize(text)
+        return trim_silence(audio), suffix
 
     def stop(self) -> None:
         with self._cv:
@@ -243,6 +313,7 @@ class TTSWorker:
             kind = None
             clip = None
             text = None
+            finish_by = None
             with self._cv:
                 while (
                     self._running
@@ -252,28 +323,39 @@ class TTSWorker:
                     self._cv.wait(timeout=0.1)
                 if not self._running:
                     return
+                generation = self._generation
                 if self._cue_queue:
                     kind, clip = "cue", self._cue_queue.pop(0)
                 elif self._pending_feedback_text is not None:
                     kind, text = "feedback", self._pending_feedback_text
                     self._pending_feedback_text = None
+                    finish_by = self._pending_finish_by
             if kind == "cue":
                 assert clip is not None
-                key, audio, suffix, cue_text = clip
+                key, audio, suffix, cue_text, start_by = clip
+                if start_by is not None and time.monotonic() > start_by:
+                    continue
                 self._play(audio, suffix, "cue", cue_text, key)
             elif kind == "feedback":
                 assert text is not None
                 try:
-                    audio, suffix = self._tts.synthesize(text)
+                    audio, suffix = self._feedback_audio(text)
                 except Exception as e:
                     print(f"[tts] feedback synth failed: {e}")
+                    continue
+                if (
+                    finish_by is not None
+                    and time.monotonic() + clip_seconds(audio) > finish_by
+                ):
+                    continue
+                if generation != self._generation:
                     continue
                 if self._on_clip is not None:
                     self._on_clip(audio, suffix, "coach", text, None)
                 # A cue may have arrived during synthesis — it wins; drop this.
                 with self._lock:
-                    cue_waiting = bool(self._cue_queue)
-                if not cue_waiting:
+                    skip = bool(self._cue_queue) or generation != self._generation
+                if not skip:
                     self._play(audio, suffix, "coach", text, None)
 
     def _play(

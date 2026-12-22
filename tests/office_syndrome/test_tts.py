@@ -1,4 +1,5 @@
 import io
+import threading
 import time
 import wave
 
@@ -208,3 +209,112 @@ def test_precache_without_cache_dir_always_synthesizes():
     fake = _FakeTTS()
     assert TTSWorker(fake).precache({"count_3": "สาม"}) == 0
     assert fake.calls == ["สาม"]
+
+
+def _wav(*parts, rate=16000):
+    """Mono WAV from (seconds, amplitude) parts."""
+    import numpy as np
+
+    from feedback.tts import _pcm_to_wav
+
+    pcm = np.concatenate([np.full(int(s * rate), a, dtype=np.int16) for s, a in parts])
+    return _pcm_to_wav(pcm.tobytes(), sample_rate=rate)
+
+
+def test_trim_silence_keeps_the_speech_and_leaves_other_bytes_alone():
+    from feedback.tts import clip_seconds, trim_silence
+
+    padded = _wav((1.3, 0), (0.5, 9000), (1.1, 0))  # the recorded "สอง" clip
+    assert clip_seconds(padded) == 2.9
+    assert 0.5 <= clip_seconds(trim_silence(padded)) <= 0.7
+    silent = _wav((0.5, 0))
+    assert trim_silence(silent) == silent
+    assert trim_silence(b"AUDIO") == b"AUDIO" and clip_seconds(b"AUDIO") == 0.0
+
+
+def test_feedback_that_would_overrun_its_deadline_is_not_played():
+    from feedback.tts import TTSWorker
+
+    class _LongTTS:
+        def synthesize(self, text):
+            return _wav((3.0, 9000)), ".wav"
+
+    plays = []
+    w = TTSWorker(
+        _LongTTS(),
+        player=lambda a, s: None,
+        on_play=lambda k, t, key, started: started and plays.append(t),
+    )
+    w.start()
+    try:
+        w.submit_feedback("late", finish_by=time.monotonic() + 1.0)
+        assert not _wait_until(lambda: plays, timeout=0.4)
+        w.submit_feedback("fits", finish_by=time.monotonic() + 30.0)
+        assert _wait_until(lambda: plays == ["fits"])
+    finally:
+        w.stop()
+
+
+def test_a_late_countdown_number_is_skipped_but_other_cues_still_play():
+    from feedback.tts import TTSWorker
+
+    plays = []
+    w = TTSWorker(
+        _FakeTTS(),
+        player=lambda a, s: time.sleep(0.2),
+        on_play=lambda k, t, key, started: started and plays.append(key),
+    )
+    w.precache({"switch": "ก", "count_3": "สาม", "start": "ข"})
+    w.play_cue("switch")
+    w.play_cue("count_3", max_delay_s=0.05)
+    w.play_cue("start")
+    w.start()
+    try:
+        assert _wait_until(lambda: "start" in plays)
+    finally:
+        w.stop()
+    assert plays == ["switch", "start"]
+
+
+def test_a_standard_line_reuses_its_cached_clip():
+    from feedback.tts import TTSWorker
+
+    fake = _FakeTTS()
+    w = TTSWorker(fake)
+    w.precache({"good_1": "ดีมากค่ะ"})
+    assert w._feedback_audio("ดีมากค่ะ") == (b"AUDIO", ".wav")
+    assert fake.calls == ["ดีมากค่ะ"]
+
+
+def test_clear_drops_what_has_not_been_played_yet():
+    from feedback.tts import TTSWorker
+
+    synthesizing, release, played = threading.Event(), threading.Event(), []
+
+    class _Slow:
+        def synthesize(self, text):
+            if text == "ช้า":
+                synthesizing.set()
+                release.wait(2.0)
+            return b"x", ".wav"
+
+    def on_play(kind, text, key, started):
+        if started:
+            played.append(text)
+
+    w = TTSWorker(_Slow(), player=lambda a, s: None, on_play=on_play)
+    w.precache({"done": "จบ"})
+    w.start()
+    try:
+        w.submit_feedback("ช้า")
+        assert synthesizing.wait(2.0)
+        w.play_cue("done")
+        w.clear()
+        release.set()
+        time.sleep(0.2)
+        assert played == []
+        w.play_cue("done")  # still usable afterwards
+        time.sleep(0.2)
+        assert played == ["จบ"]
+    finally:
+        w.stop()

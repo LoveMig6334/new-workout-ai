@@ -27,6 +27,7 @@ from websockets.sync.client import connect
 
 from camera.frames import rotate_frame
 from mobile.protocol import (
+    GOODBYE,
     FLAG_FRONT_CAMERA,
     FrameHeader,
     control_message,
@@ -148,10 +149,10 @@ class PhoneSimulator:
 
     # ── session ────────────────────────────────────────────────────────────
 
-    def send_control(self, action: str) -> None:
+    def send_control(self, action: str, language: str | None = None) -> None:
         if self._ws is None:
             raise RuntimeError("not connected")
-        self._ws.send(json.dumps(control_message(action)))
+        self._ws.send(json.dumps(control_message(action, language)))
 
     def run(
         self,
@@ -160,9 +161,11 @@ class PhoneSimulator:
         max_frames: Optional[int] = None,
         stop: Optional[threading.Event] = None,
         on_connected: Optional[Callable[["PhoneSimulator"], None]] = None,
+        goodbye: bool = False,
     ) -> SimStats:
         """Connect, stream until a limit / `stop` / the source ends / the server
-        closes, then return the stats."""
+        closes, then return the stats. `goodbye` ends it like the app's
+        Disconnect button; without it the server sees a lost connection."""
         stop = stop or threading.Event()
         with connect(self.url, proxy=None, compression=None, open_timeout=5) as ws:
             self._ws = ws
@@ -233,6 +236,8 @@ class PhoneSimulator:
             finally:
                 self.stats.elapsed_s = time.monotonic() - t0
                 stop.set()
+            if goodbye:
+                ws.close(*GOODBYE)
         reader.join(timeout=2.0)
         self._ws = None
         self.stats.close_code = ws.close_code

@@ -232,3 +232,22 @@ def test_control_bar_has_a_rotate_picker_that_only_applies_to_the_ip_source():
     at.session_state["source"] = "webcam"
     at.run()
     assert at.session_state["ip_rotate"] == 270
+
+
+def _language_picker(at):
+    return next(sb for sb in at.selectbox if sb.key == "language")
+
+
+def test_coach_language_picker_drives_the_engine_and_follows_the_phone():
+    at = _run()
+    assert _language_picker(at).value == "th"
+    _language_picker(at).set_value("en").run()  # before Start: used to build it
+    next(b for b in at.button if b.key == "ctl_start").click().run()
+    engine = at.session_state["engine"]
+    assert engine.language == "en"
+    _language_picker(at).set_value("th").run()  # live switch
+    assert engine.language == "th"
+    engine.set_language("en")  # what the gateway does when the phone asks
+    at.run()
+    assert _language_picker(at).value == "en" and engine.language == "en"
+    assert not at.exception

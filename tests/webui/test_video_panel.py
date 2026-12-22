@@ -77,6 +77,20 @@ def test_phone_caption_while_waiting_lost_and_streaming():
     assert "2.6 Mbit/s" in cap and "rtt 12 ms" in cap and "3 dropped" in cap
 
 
+def test_the_qr_replaces_the_video_whenever_no_phone_is_on_the_line():
+    from webui.components.video import needs_pairing
+
+    cam = CameraStage(source="phone", connected=False, pair_url=_PAIR)
+    assert needs_pairing(cam)  # never paired, or disconnected
+    dropped = CameraStage(source="phone", connected=False, frame_seq=40, jpeg=b"x")
+    assert needs_pairing(dropped)
+    frozen = CameraStage(source="phone", client="Pixel 8", frame_seq=40, jpeg=b"x")
+    assert not needs_pairing(frozen)  # still on the line, just no frames
+    live = CameraStage(source="phone", connected=True, client="Pixel 8", frame_seq=1)
+    assert not needs_pairing(live)
+    assert not needs_pairing(CameraStage(source="webcam", connected=False))
+
+
 def test_link_summary_omits_missing_fields():
     from webui.components.video import link_summary
 

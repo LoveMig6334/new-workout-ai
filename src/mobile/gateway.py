@@ -10,8 +10,8 @@ and bridges it to plain threads:
 * **Downlink.** When an owner `attach()`es a snapshot source (the dashboard's
   engine today, a headless server later), a per-client pump sends a `state`
   message whenever `snapshot.seq` changes (polled at `downlink_hz`) and
-  forwards cue events. Controls from the phone (`start`/`pause`/`resume`) call
-  `begin_routine()`/`pause()`/`resume()` on the attached controls object.
+  forwards cue events. Controls from the phone (`start`/`pause`/`resume`/
+  `language`) call `begin_routine()`/`pause()`/`resume()`/`set_language()` on the attached controls object.
 
 One active client: a newer authenticated connection replaces the current one
 (close 4409). The gateway is a process-wide singleton (`get_gateway`) so it
@@ -45,6 +45,7 @@ from mobile.pairing import (
 )
 from mobile.rig import pose_message
 from mobile.protocol import (
+    GOODBYE,
     FORWARDED_EVENT_KINDS,
     Control,
     FrameHeader,
@@ -71,7 +72,12 @@ log = logging.getLogger(__name__)
 CLOSE_PROTOCOL_ERROR = 4400
 CLOSE_REPLACED = 4409
 
-_CONTROL_METHODS = {"start": "begin_routine", "pause": "pause", "resume": "resume"}
+_CONTROL_METHODS = {
+    "start": "begin_routine",
+    "pause": "pause",
+    "resume": "resume",
+    "language": "set_language",
+}
 # A consumer that read a frame within this window counts as "active": only then
 # is an overwritten, never-read frame a real drop.
 _CONSUMER_ACTIVE_S = 1.0
@@ -166,6 +172,7 @@ class MobileGateway:
         self._next_client_id = 0
         self._latest: Optional[UplinkFrame] = None
         self._recv_seq = 0
+        self._departures = 0  # phones that said goodbye (see _said_goodbye)
         self._delivered_seq = 0
         self._delivered_capture_ts_us: Optional[int] = None
         self._delivered_header: Optional[FrameHeader] = None
@@ -306,7 +313,7 @@ class MobileGateway:
             pass
         finally:
             pump.cancel()
-            self._unregister(client_id)
+            self._unregister(client_id, left=_said_goodbye(ws))
             log.info("phone disconnected: %s", hello.device)
 
     async def _await_hello(self, ws: ServerConnection) -> Optional[Hello]:
@@ -335,13 +342,15 @@ class MobileGateway:
         if isinstance(msg, Ping):
             await ws.send(dumps(pong_message(msg.id, msg.ts_us)))
         elif isinstance(msg, Control):
-            error = await self._dispatch_control(msg.action)
+            error = await self._dispatch_control(msg)
             if error:
                 await ws.send(dumps(error_message(error)))
         elif isinstance(msg, Hello):
             await ws.send(dumps(error_message("duplicate hello ignored")))
 
-    async def _dispatch_control(self, action: str) -> Optional[str]:
+    async def _dispatch_control(self, msg: Control) -> Optional[str]:
+        action = msg.action
+        args = () if msg.language is None else (msg.language,)
         with self._cond:
             att = self._attachment
         if att is None or att.controls is None:
@@ -350,7 +359,7 @@ class MobileGateway:
         if method is None:
             return f"'{action}' is not supported by the attached engine"
         try:
-            await asyncio.to_thread(method)
+            await asyncio.to_thread(method, *args)
         except Exception as exc:
             log.exception("control %s failed", action)
             return f"'{action}' failed: {exc}"
@@ -380,13 +389,14 @@ class MobileGateway:
             self._cond.notify_all()
             return self._next_client_id, old
 
-    def _unregister(self, client_id: int) -> None:
+    def _unregister(self, client_id: int, left: bool = False) -> None:
         with self._cond:
             # A replaced connection's cleanup must not clear its successor.
             if self._client is not None and self._client.id == client_id:
                 self._ws = None
                 self._client = None
                 self._latest = None
+                self._departures += left
                 self._cond.notify_all()
 
     def _store_frame(self, header: FrameHeader, jpeg: bytes, client_id: int) -> None:
@@ -488,13 +498,27 @@ class MobileGateway:
         with self._cond:
             return self._latest
 
-    def wait_frame(self, after_recv_seq: int, timeout: float) -> Optional[UplinkFrame]:
+    @property
+    def departures(self) -> int:
+        """How many phones left on purpose (tapped Disconnect), as opposed to
+        dropping off the network."""
+        with self._cond:
+            return self._departures
+
+    def wait_frame(
+        self, after_recv_seq: int, timeout: float, departures: Optional[int] = None
+    ) -> Optional[UplinkFrame]:
         """Block until a frame newer than `after_recv_seq` exists (returns the
-        newest one) or `timeout` elapses (returns None)."""
+        newest one) or `timeout` elapses (returns None). With `departures` (the
+        count the caller has seen), a phone leaving on purpose ends the wait."""
         with self._cond:
             self._cond.wait_for(
                 lambda: (
-                    self._latest is not None and self._latest.recv_seq > after_recv_seq
+                    (departures is not None and self._departures != departures)
+                    or (
+                        self._latest is not None
+                        and self._latest.recv_seq > after_recv_seq
+                    )
                 ),
                 timeout=max(0.0, timeout),
             )
@@ -581,6 +605,13 @@ class MobileGateway:
                 "overwritten": self._overwritten,
                 "last_frame_age_s": round(now - latest.recv_ts, 3) if latest else None,
             }
+
+
+def _said_goodbye(ws: ServerConnection) -> bool:
+    """True when the phone closed the connection itself with the app's goodbye
+    (its Disconnect button). A network drop or a killed app sends no close frame."""
+    close = ws.protocol.close_rcvd
+    return close is not None and (close.code, close.reason) == GOODBYE
 
 
 def _reason(text: str) -> str:

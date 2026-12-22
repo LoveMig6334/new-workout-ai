@@ -74,14 +74,16 @@ class ScoringStage:
     raw_tilt_deg: float = float("nan")  # as detected in the frame, before baseline
     target_deg: Optional[float] = None
     tolerance_deg: Optional[float] = None
+    dead_zone_deg: Optional[float] = None  # smoothstep curve: x1.0 up to here
+    max_error_deg: Optional[float] = None  # smoothstep curve: x0.0 from here
     baseline_tilt_deg: Optional[float] = None
     in_target: bool = False
     violations: tuple[RuleViolation, ...] = ()
     set_index: int = 0
     in_target_ms: int = 0
     drift_count: int = 0
-    live_score: int = 0
-    live_components: dict = field(default_factory=dict)
+    live_score: int = 0  # 100 x mean smoothstep multiplier so far this set
+    live_multiplier: float = float("nan")  # this frame's multiplier (NaN = unscored)
     set_scores: tuple[int, ...] = ()
 
 
@@ -101,6 +103,7 @@ class LLMStage:
 class VoiceStage:
     engine: str = "voxcpm"
     speaking: bool = False
+    language: str = "th"  # what the coach speaks: "th" | "en"
     last_clip: Optional["AudioClip"] = None
     clips: tuple = ()
 

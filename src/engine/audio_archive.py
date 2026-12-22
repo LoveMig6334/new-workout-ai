@@ -172,6 +172,21 @@ class AudioArchive:
         with self._lock:
             return tuple(self._clips)
 
+    def for_new_session(self, audio_dir: Path | str) -> "AudioArchive":
+        """An archive in `audio_dir` that starts with this one's cue clips: they
+        are synthesized once per launch but belong to every session."""
+        new = AudioArchive(audio_dir, self._encoder)
+        with self._lock:
+            cues = [c for c in self._clips if c.kind == "cue"]
+            new._counter = self._counter
+        for clip in cues:
+            with contextlib.suppress(OSError):
+                shutil.copyfile(
+                    clip.resolve(self.audio_dir), clip.resolve(new.audio_dir)
+                )
+                new._clips.append(clip)
+        return new
+
     def write_index(self) -> None:
         payload = [c.to_dict() for c in self.clips()]
         (self.audio_dir / "index.json").write_text(

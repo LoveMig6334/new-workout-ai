@@ -30,13 +30,14 @@ def test_hold_analysis_dataclass_roundtrip():
     a = HoldAnalysis(
         exercise_name="neck_stretch_left",
         score=87,
-        components={"duration": 50, "precision": 25, "stability": 12},
+        mean_multiplier=0.8,
         violations=[RuleViolation("head_lateral_tilt", 0.4, "เอียงคอเพิ่ม")],
         in_target_ms=18_000,
         drift_count=2,
     )
     assert a.score == 87
-    assert a.components["duration"] == 50
+    assert a.mean_multiplier == 0.8
+    assert a.measurable is True  # default
     assert a.violations[0].name == "head_lateral_tilt"
 
 

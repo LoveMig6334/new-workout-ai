@@ -1,6 +1,7 @@
 """Pose downlink for the phone: keypoints mapped back to the uplinked frame,
 plus the neck-stretch guide line (pure; no sockets)."""
 
+import dataclasses
 import json
 import math
 
@@ -17,7 +18,9 @@ from engine.state import (
 )
 from mobile.protocol import FrameHeader, dumps
 from mobile.rig import (
+    GOOD_FRACTION,
     engine_to_upright_norm,
+    guide_level,
     neck_guide,
     pose_message,
     upright_size,
@@ -131,11 +134,69 @@ def test_no_guide_without_shoulders_or_target():
     )
 
 
+# ── accuracy grading: green on the line, yellow in tolerance, red outside ─────
+
+
+@pytest.mark.parametrize(
+    "measured,level",
+    [
+        (-35.0, "good"),
+        (-30.0, "good"),  # |err| = 5 = half the tolerance: still on the line
+        (-40.0, "good"),
+        (-29.9, "near"),
+        (-25.0, "near"),  # |err| = 10 = tolerance edge: still in tolerance
+        (-45.0, "near"),
+        (-24.9, "off"),
+        (-46.0, "off"),
+        (0.0, "off"),
+        (35.0, "off"),  # tilted to the wrong side
+        (float("nan"), "off"),
+        (None, "off"),
+    ],
+)
+def test_guide_level_bands_for_a_35_degree_target_with_10_tolerance(measured, level):
+    assert GOOD_FRACTION == 0.5
+    assert guide_level(measured, -35.0, 10.0) == level
+
+
+def test_guide_level_is_symmetric_for_the_right_side():
+    assert guide_level(33.0, 35.0, 10.0) == "good"
+    assert guide_level(27.0, 35.0, 10.0) == "near"
+    assert guide_level(22.0, 35.0, 10.0) == "off"
+    assert guide_level(10.0, None, 10.0) == "off"
+
+
+@pytest.mark.parametrize("baseline", [0.0, 4.0, None])
+def test_guide_grades_the_measurement_and_draws_the_current_head_line(baseline):
+    kps = _kps()
+    g = neck_guide(kps, np.ones(17), -35.0, baseline, 10.0, measured_deg=-28.0)
+    off = baseline or 0.0
+    assert g["level"] == "near" and g["error_deg"] == pytest.approx(7.0)
+    # `current` measures what the engine measured (absolute = relative + baseline)
+    assert _tilt_of_tip(kps, g["current"]) == pytest.approx(-28.0 + off, abs=1e-4)
+    assert _tilt_of_tip(kps, g["good_lo"]) == pytest.approx(-40.0 + off, abs=1e-4)
+    assert _tilt_of_tip(kps, g["good_hi"]) == pytest.approx(-30.0 + off, abs=1e-4)
+    assert math.dist(g["origin"], g["current"]) == pytest.approx(
+        math.dist(g["origin"], g["tip"])
+    )
+
+
+def test_guide_without_a_measurement_is_off_with_no_current_line():
+    g = neck_guide(_kps(), np.ones(17), -35.0, 0.0, 10.0)
+    assert g["level"] == "off" and g["current"] is None and g["error_deg"] is None
+    g = neck_guide(_kps(), np.ones(17), -35.0, 0.0, 10.0, measured_deg=float("nan"))
+    assert g["level"] == "off" and g["current"] is None
+
+
 # ── pose message ───────────────────────────────────────────────────────────────
 
 
 def _snap(
-    phase="hold", exercise="neck_stretch_left", ok=True, target: float | None = -35.0
+    phase="hold",
+    exercise="neck_stretch_left",
+    ok=True,
+    target: float | None = -35.0,
+    measured: float = float("nan"),
 ):
     kps = _kps()
     return EngineSnapshot(
@@ -147,6 +208,7 @@ def _snap(
         scoring=ScoringStage(
             exercise_name=exercise,
             target_deg=target,
+            measured_deg=measured,
             tolerance_deg=8.0,
             baseline_tilt_deg=2.0,
             in_target=True,
@@ -167,8 +229,30 @@ def test_pose_message_is_strict_json_in_uplink_space():
     assert msg["kps"][NOSE] == pytest.approx([0.5, 0.2])
     g = msg["guide"]
     assert g["in_target"] is True and g["tolerance_deg"] == 8.0
-    assert set(g) >= {"origin", "tip", "lo", "hi"}
+    assert set(g) >= {"origin", "tip", "lo", "hi", "good_lo", "good_hi", "current"}
     assert g["origin"] == pytest.approx([0.5, 0.4])
+    assert g["level"] == "off" and g["current"] is None and g["error_deg"] is None
+    assert g["good_deg"] == 4.0 and g["target_deg"] == -35.0
+
+
+@pytest.mark.parametrize(
+    "measured,level", [(-36.0, "good"), (-29.0, "near"), (-20.0, "off")]
+)
+def test_pose_message_carries_the_accuracy_level(measured, level):
+    msg = pose_message(_snap(measured=measured), _SQUARE)
+    json.loads(dumps(msg))
+    g = msg["guide"]
+    assert g["level"] == level
+    assert g["error_deg"] == pytest.approx(measured + 35.0)
+    assert len(g["current"]) == 2 and all(0.0 <= v <= 1.0 for v in g["current"])
+
+
+def test_countdown_guide_is_neutral_and_only_the_hold_is_graded():
+    countdown = pose_message(_snap(phase="countdown", measured=-35.0), _SQUARE)
+    assert countdown["guide"]["level"] == "neutral"
+    assert countdown["guide"]["current"] is not None  # still drawn, just white
+    hold = pose_message(_snap(phase="hold", measured=-35.0), _SQUARE)
+    assert hold["guide"]["level"] == "good"
 
 
 def test_pose_message_guide_only_for_neck_stretch_during_countdown_and_hold():
@@ -190,3 +274,56 @@ def test_nan_keypoints_become_null():
     msg = pose_message(snap, _SQUARE)
     json.loads(dumps(msg))
     assert msg["kps"][3] is None
+
+
+# ── guide bands follow the smoothstep scoring curve when the engine sends it ──
+# green = the dead zone (x1.0), yellow = still earning >= x0.5 (the curve's
+# midpoint, (dead_zone + max_error) / 2), red beyond. Neck stretch: 5° / 15°.
+
+
+@pytest.mark.parametrize(
+    "measured,level",
+    [
+        (-35.0, "good"),
+        (-30.0, "good"),  # |err| = 5 = dead zone: x1.0
+        (-29.9, "near"),
+        (-20.0, "near"),  # |err| = 15: x0.5, the curve's midpoint
+        (-50.0, "near"),
+        (-19.9, "off"),
+        (-50.1, "off"),
+        (float("nan"), "off"),
+    ],
+)
+def test_guide_level_follows_the_scoring_curve(measured, level):
+    got = guide_level(measured, -35.0, 10.0, dead_zone_deg=5.0, max_error_deg=25.0)
+    assert got == level
+
+
+def test_guide_wedges_follow_the_scoring_curve():
+    kps = _kps()
+    g = neck_guide(
+        kps,
+        np.ones(17),
+        target_deg=-35.0,
+        baseline_deg=0.0,
+        tolerance_deg=10.0,
+        dead_zone_deg=5.0,
+        max_error_deg=25.0,
+    )
+    assert _tilt_of_tip(kps, g["good_lo"]) == pytest.approx(-40.0, abs=1e-4)
+    assert _tilt_of_tip(kps, g["good_hi"]) == pytest.approx(-30.0, abs=1e-4)
+    assert _tilt_of_tip(kps, g["lo"]) == pytest.approx(-50.0, abs=1e-4)
+    assert _tilt_of_tip(kps, g["hi"]) == pytest.approx(-20.0, abs=1e-4)
+
+
+def test_pose_message_sends_curve_bands_when_the_engine_publishes_them():
+    snap = _snap(measured=-21.0)
+    snap = dataclasses.replace(
+        snap,
+        scoring=dataclasses.replace(
+            snap.scoring, tolerance_deg=10.0, dead_zone_deg=5.0, max_error_deg=25.0
+        ),
+    )
+    g = pose_message(snap, _SQUARE)["guide"]
+    assert g["good_deg"] == 5.0 and g["near_deg"] == 15.0
+    assert g["level"] == "near"  # 14° off: red under the old ±10° bands

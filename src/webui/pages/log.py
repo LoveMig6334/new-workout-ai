@@ -39,12 +39,17 @@ def _render_live(engine) -> None:
     # engine's. Keyed on engine identity rather than `session().session_id`:
     # FakeEngine always reports the same "fake-session" id, so identity is the
     # only signal that reliably distinguishes one engine build from the next.
-    if st.session_state.get("log_engine") is not engine:
+    # The session id is checked too: a phone that disconnects starts a new
+    # session on the same engine.
+    session = engine.session()
+    if (
+        st.session_state.get("log_engine") is not engine
+        or st.session_state.get("log_live_id") != session.session_id
+    ):
         st.session_state["log_engine"] = engine
+        st.session_state["log_live_id"] = session.session_id
         st.session_state["log_seq"] = 0
         st.session_state["log_events"] = []
-
-    session = engine.session()
 
     @st.fragment(run_every=1.0)
     def _body() -> None:

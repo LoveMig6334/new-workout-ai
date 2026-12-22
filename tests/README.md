@@ -20,18 +20,20 @@ The stages every exercise mode runs through. Owns:
 | `test_llm_client.py` | `feedback/llm.py` (`ThaiCoachLLM` as an HTTP client for the `local-mtp` Qwen endpoint: request shape incl. `enable_thinking=false`, `<think>` stripping, env overrides, `ensure_server` / `start_server` with an injected transport + fake `local-mtp`) |
 | `test_llm_smoke.py` | `feedback/llm.py` against the real `local-mtp` endpoint (skips when it is not running — covers `HoldAnalysis` + `LiveSnapshot` payloads) |
 
-## `tests/office_syndrome/` — timed-hold stretches mode (112 tests)
+## `tests/office_syndrome/` — timed-hold stretches mode (135 tests)
 
 The active launcher mode. Owns the plug-in exercise architecture, per-user calibration, and the first registered exercise.
 
 | File | Module under test |
 |---|---|
 | `test_hold_fsm.py` | `analysis/phases.py::HoldFSM` (state transitions, pause-on-drift, drift_count) |
-| `test_rules_hold.py` | `analysis/rules_hold.py` (`score_frame`, `score_hold` rubric) |
+| `test_rules_hold.py` | `analysis/rules_hold.py` (`score_frame`, smoothstep `smoothstep_multiplier` / `frame_multiplier`, `HoldAccumulator`, `score_hold`) |
 | `test_exercises_base.py` | `exercises/base.py` (`JointTarget`, `TargetPose` incl. `valid_views`, `PromptTemplate`) |
 | `test_exercises_registry.py` | `exercises/__init__.py::EXERCISES` (protocol conformance for all entries) |
 | `test_neck_stretch.py` | `exercises/neck_stretch.py::NeckStretchLeft` (2D-direct measure, baseline-delta, `valid_views`) |
 | `test_calibration.py` | `calibration.py` (`BaselinePose`, `calibrate_from_samples` filtering + `CalibrationError`) |
+| `test_coach_rules.py` | `feedback/coach_rules.py`: which line fits the moment, and which LLM replies are rejected (wrong direction / side / body part, non-Thai, digits, length) |
+| `test_coach_en.py` | `feedback/coach_en.py` + `feedback/languages.py`: the English coach's lines, rules and prompts, and picking the coach by `payload.language` |
 | `test_prompt_th.py` | `feedback/prompt_th.py` hold builders (`build_live_prompt`, `build_hold_summary_prompt`); the female-coach system prompt and `to_female_particles` (ครับ → ค่ะ / นะคะ / question คะ; ผม = hair left alone) |
 | `test_exercise_pipeline_smoke.py` | End-to-end: image → Pose2D → Pose3D → `NeckStretchLeft.measure` → `score_frame` (gated on RTMPose weights + `tests/fixtures/neck_stretch_left.jpg`) |
 
@@ -56,7 +58,7 @@ deps, so no weights are needed anywhere in this section.
 | `test_engine.py` | `engine/engine.py` (`PipelineEngine` end-to-end against fake deps: load steps, routine loop, events, snapshots) |
 | `test_engine_phone.py` | `engine/engine.py` with `source="phone"` (models load while the camera step waits for the phone, pairing URLs in `CameraStage`, connect timeout → actionable error, prompt stop while waiting, phone gap mid-hold → `CAMERA_LOST` + auto-pause with the routine clock frozen → reconnect → resume finishes; no pause before the routine; link stats) |
 
-## `tests/webui/` — Streamlit dashboard (101 tests)
+## `tests/webui/` — Streamlit dashboard (100 tests)
 
 The consumer side: `main.py` launches `src/webui/app.py`, which polls a
 `PipelineEngine` (or `FakeEngine`, via `WORKOUT_UI_ENGINE=fake`) through
@@ -72,7 +74,7 @@ weights or a real camera.
 | `test_format.py` | `webui/format.py` (`fmt_clock`, `fmt_ms`, `status_pill`) |
 | `test_logdata.py` | `webui/logdata.py` (event-row shaping, stage/kind filters for the Log page) |
 | `test_video_panel.py` | `webui/components/video.py` (camera/pose caption strings) |
-| `test_scoring_panel.py` | `webui/components/scoring.py` (scoring gauge figure) |
+| `test_scoring_panel.py` | `webui/components/scoring.py` (scoring gauge figure, `score_line`) |
 | `test_skeleton2d.py` | `webui/components/skeleton2d.py` (2D COCO-17 skeleton plot: bones, shoulder/tilt reference, confidence gating, selfie mirroring) |
 | `test_timeline_panel.py` | `webui/components/timeline.py` (routine timeline figure + live event markers) |
 | `test_timeline_transport.py` | `webui/components/timeline.py` (▶ Play / ⏸ Pause label + `on_play_pause` → `begin_routine` / `pause` / `resume`) |
@@ -103,7 +105,7 @@ uv run pytest -k "not smoke"           # skip everything that loads heavy weight
 
 `tests/conftest.py` adds `src/` to `sys.path` so imports work as `from analysis.* import ...` without an editable install. `pythonpath = ["src"]` in `pyproject.toml` does the same for `python -m pytest`. Both are intentional; removing one breaks the other invocation.
 
-## `tests/mobile/` — Android thin-client server side (126 tests)
+## `tests/mobile/` — Android thin-client server side (147 tests)
 
 The phone → Mac streaming path (spec: `docs/superpowers/specs/2026-11-09-android-thin-client-design.md`).
 No weights and no phone: the gateway runs on a real socket on an ephemeral
@@ -117,6 +119,6 @@ port and is driven by the `websockets` client or the Python phone simulator.
 | `test_gateway.py` | `mobile/gateway.py` (`MobileGateway`: 401/404 handshake, hello rules + 4400 closes, frame → slot → ack, drop-stale overwrite count, client replacement 4409, ping/pong, controls → attached engine, state pushed only on `seq` change, cue-event forwarding without replay, pose pushed once a frame was delivered, audio clips only to a phone whose hello asked for them, singleton) |
 | `test_capture.py` | `mobile/capture.py` (`StreamCapture`: capture-seam contract — ts stable without new frames, copies, None on timeout/disconnect/stale; header rotation; letterbox; corrupt JPEG skipped; `build_capture("phone")`) |
 | `test_sim.py` | `mobile/sim.py` + `scripts/phone_sim.py` + `python -m mobile` (end to end: frames arrive upright for every rotation, ≥ 25 fps with acks, drop-stale gate, controls/state round trip, late-connecting phone, headless preview snapshot) |
-| `test_rig.py` | `mobile/rig.py` (pose downlink: keypoints back through the letterbox into the upright uplink frame; the neck-stretch guide — a nose on the tip measures exactly `target + baseline` per `head_lateral_tilt_2d`, mirror-safe, works without a nose; guide only for neck stretch in countdown/hold; NaN → null) |
+| `test_rig.py` | `mobile/rig.py` (pose downlink: keypoints back through the letterbox into the upright uplink frame; the neck-stretch guide — a nose on the tip measures exactly `target + baseline` per `head_lateral_tilt_2d`, mirror-safe, works without a nose; accuracy grading `guide_level` — green ≤ ½ tolerance, yellow ≤ tolerance, red outside/unmeasured, both sides; `neutral` during the countdown — plus the `current` measured head line and the green inner band; guide only for neck stretch in countdown/hold; NaN → null) |
 | `test_audio.py` | `mobile/audio.py` (TTS clip → phone-playable WAV + duration; AIFF from `say` converted with `afconvert`; unplayable → None so the Mac plays it) |
 

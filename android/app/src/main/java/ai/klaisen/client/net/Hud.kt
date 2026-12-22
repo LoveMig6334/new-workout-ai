@@ -1,16 +1,62 @@
 package ai.klaisen.client.net
 
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /** The one transport button, with the dashboard's rules (`webui/components/timeline.py`). */
-enum class HudControl(val action: ControlAction, val label: String) {
-    START(ControlAction.START, "▶ เริ่ม"),
-    PAUSE(ControlAction.PAUSE, "⏸ พัก"),
-    RESUME(ControlAction.RESUME, "▶ ต่อ"),
+enum class HudControl(val action: ControlAction) {
+    START(ControlAction.START),
+    PAUSE(ControlAction.PAUSE),
+    RESUME(ControlAction.RESUME);
+
+    fun label(t: HudText): String = when (this) {
+        START -> t.start
+        PAUSE -> t.pause
+        RESUME -> t.resume
+    }
 }
 
 enum class HudTone { NEUTRAL, GOOD, OFF }
+
+/**
+ * Accuracy of the neck-stretch pose against the guide, graded by the server on
+ * its smoothstep scoring curve (rig.py `guide_bands`): GOOD = inside the dead
+ * zone, scoring x1.0 (green), NEAR = still scoring >= x0.5 (yellow), OFF = below
+ * x0.5 or unmeasured (red), NEUTRAL = not graded (the countdown: drawn white,
+ * no hint).
+ * The server grades it; an older server without `level` falls back to its
+ * in-target flag.
+ */
+enum class GuideLevel {
+    GOOD, NEAR, OFF, NEUTRAL;
+
+    companion object {
+        fun of(g: Guide): GuideLevel = when (g.level) {
+            "good" -> GOOD
+            "near" -> NEAR
+            "off" -> OFF
+            "neutral" -> NEUTRAL
+            else -> if (g.inTarget) GOOD else OFF
+        }
+
+        /**
+         * How far the head is from the line: "ตรงเป้า" on it, else "เอียงอีก N°"
+         * (short of the target) or "ผ่อนกลับ N°" (tilted past it). Null on an
+         * ungraded guide or with no measurement.
+         */
+        fun hint(g: Guide, t: HudText = ThaiText): String? {
+            if (of(g) == NEUTRAL) return null
+            val err = g.errorDeg ?: return null
+            val target = g.targetDeg ?: return null
+            val deg = abs(err).roundToInt()
+            if (of(g) == GOOD || deg == 0) return t.onTarget
+            // error = measured − target, and the target's sign is the tilt direction.
+            return if (err * sign(target) > 0) t.easeBack(deg) else t.tiltMore(deg)
+        }
+    }
+}
 
 data class HudSummary(val setScores: List<Int>, val average: Int, val text: String?)
 
@@ -34,28 +80,26 @@ data class Hud(
     val summary: HudSummary? = null,
     val paused: Boolean = false,
     val control: HudControl? = null,
+    val lang: Lang = Lang.TH,
+    /** False on an older server that cannot switch the coach's language. */
+    val canSwitchLang: Boolean = false,
 ) {
     companion object {
-        private val PHASES = mapOf(
-            "setup" to "รอเริ่ม…",
-            "positioning" to "จัดท่าให้พร้อม",
-            "countdown" to "เตรียมตัว",
-            "hold" to "ค้างไว้",
-            "transition" to "พัก · เปลี่ยนข้าง",
-            "summary" to "สรุปผล",
-            "done" to "เสร็จแล้ว",
-        )
-        private val SIDES = mapOf("left" to "ซ้าย", "right" to "ขวา")
         private val SET_PHASES = setOf("countdown", "hold", "transition")
         private val VIEW_PHASES = setOf("positioning", "hold")
 
-        fun from(s: StateMessage?): Hud {
-            if (s == null) return Hud(phaseLabel = "รอการเชื่อมต่อ…")
+        /** `fallback` is the last known language, used until the server says. */
+        fun from(s: StateMessage?, fallback: Lang = Lang.TH): Hud {
+            val lang = Lang.of(s?.language) ?: fallback
+            val t = lang.text
+            if (s == null) return Hud(phaseLabel = t.waitingForLink, lang = lang)
             val running = s.status == "running"
             val holding = running && s.phase == "hold"
             return Hud(
-                phaseLabel = phaseLabel(s),
-                setLabel = if (running) setLabel(s) else null,
+                lang = lang,
+                canSwitchLang = Lang.of(s.language) != null,
+                phaseLabel = phaseLabel(s, t),
+                setLabel = if (running) setLabel(s, t) else null,
                 bigCountdown = s.countdown.takeIf { running && s.phase == "countdown" && it > 0 },
                 progress = progress(s, running),
                 progressLabel = progressLabel(s, running),
@@ -65,9 +109,10 @@ data class Hud(
                     else -> HudTone.OFF
                 },
                 score = s.liveScore.takeIf { holding },
-                angleLabel = if (holding) angleLabel(s) else null,
+                angleLabel = if (holding) angleLabel(s, t) else null,
                 rotateBanner = running && s.phase in VIEW_PHASES && !s.viewOk,
-                coachText = s.coachText.trim().ifEmpty { null }?.takeIf { running },
+                // Only while holding: the last line is about the side just finished.
+                coachText = s.coachText.trim().ifEmpty { null }?.takeIf { holding },
                 summary = summary(s),
                 paused = running && s.paused,
                 control = when {
@@ -78,21 +123,21 @@ data class Hud(
             )
         }
 
-        private fun phaseLabel(s: StateMessage) = when (s.status) {
-            "idle", "loading" -> "กำลังโหลดโมเดล…"
-            "ready" -> "พร้อมเริ่ม — กด ▶"
-            "finished" -> "เสร็จแล้ว"
-            "error" -> "ผิดพลาด: ${s.error ?: "ไม่ทราบสาเหตุ"}"
-            else -> PHASES[s.phase] ?: s.phase
+        private fun phaseLabel(s: StateMessage, t: HudText) = when (s.status) {
+            "idle", "loading" -> t.loading
+            "ready" -> t.ready
+            "finished" -> t.finished
+            "error" -> t.error(s.error ?: t.unknownCause)
+            else -> t.phases[s.phase] ?: s.phase
         }
 
-        private fun setLabel(s: StateMessage): String? {
+        private fun setLabel(s: StateMessage, t: HudText): String? {
             if (s.setsTotal <= 0 || s.phase !in SET_PHASES) return null
-            val head = "เซ็ต ${s.setIndex + 1}/${s.setsTotal}"
+            val head = "${t.set(s.setIndex + 1)}/${s.setsTotal}"
             val side = if (s.phase == "transition" && s.nextSide != null) {
-                "ถัดไป ${SIDES[s.nextSide] ?: s.nextSide}"
+                t.next(t.sides[s.nextSide] ?: s.nextSide)
             } else {
-                s.side?.let { SIDES[it] ?: it }
+                s.side?.let { t.sides[it] ?: it }
             }
             return if (side == null) head else "$head · $side"
         }
@@ -117,11 +162,11 @@ data class Hud(
             else -> null
         }
 
-        private fun angleLabel(s: StateMessage): String? {
+        private fun angleLabel(s: StateMessage, t: HudText): String? {
             val target = s.targetDeg ?: return null
             val measured = s.measuredDeg?.let { "${it.roundToInt()}°" } ?: "—"
             val tol = s.toleranceDeg?.let { " ±${it.roundToInt()}°" } ?: ""
-            return "$measured · เป้า ${target.roundToInt()}°$tol"
+            return "$measured · ${t.target(target.roundToInt())}$tol"
         }
 
         private fun summary(s: StateMessage): HudSummary? {
@@ -137,10 +182,10 @@ data class Hud(
 }
 
 /** A short toast for the forwarded engine events worth a glance; null = no toast. */
-fun cueFor(e: EventMessage): String? = when (e.kind) {
-    "set_complete" -> e.message.trim().ifEmpty { null } // engine writes "เซ็ตที่ N ได้ X/100"
-    "calibrated" -> "ปรับเทียบท่าตั้งต้นแล้ว"
-    "calibration_failed" -> "ปรับเทียบไม่สำเร็จ — ใช้มุมสัมบูรณ์"
+fun cueFor(e: EventMessage, t: HudText = ThaiText): String? = when (e.kind) {
+    "set_complete" -> e.message.trim().ifEmpty { null } // written by the engine, in its language
+    "calibrated" -> t.calibrated
+    "calibration_failed" -> t.calibrationFailed
     else -> null
 }
 

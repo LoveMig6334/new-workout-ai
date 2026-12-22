@@ -20,7 +20,8 @@ import numpy as np
 
 from analysis.types import RuleViolation
 from engine.encode import to_jpeg
-from engine.engine import CUE_PHRASES, EngineConfig
+from engine.engine import CUES, EngineConfig, set_result_text
+from feedback.languages import check_language
 from engine.events import (
     STAGE_LLM,
     STAGE_ROUTINE,
@@ -45,11 +46,23 @@ from engine.state import (
 from engine.timeline import plan_timeline
 
 _LOAD_NAMES = ("camera", "pose2d", "pose3d", "llm", "tts")
-_FAKE_COACHING = (
-    "เอียงศีรษะไปทางซ้ายอีกนิดนะคะ",
-    "ดีมาก ค้างไว้แบบนี้ หายใจเข้าออกช้า ๆ",
-    "ไหล่ผ่อนคลายลงอีกหน่อยค่ะ",
-)
+_FAKE_COACHING = {
+    "th": (
+        "เอียงศีรษะไปทางซ้ายอีกนิดนะคะ",
+        "ดีมากค่ะ ค้างไว้แบบนี้นะคะ",
+        "ผ่อนไหล่สบาย ๆ ไม่ต้องเกร็งนะคะ",
+    ),
+    "en": (
+        "Tilt your head a little more to the left.",
+        "Great, hold it just like that.",
+        "Relax your shoulders.",
+    ),
+}
+_FAKE_SUMMARY = {
+    "th": "วันนี้ทำได้ดีมากค่ะ ครั้งหน้าเอียงศีรษะไปทางซ้ายอีกนิดนะคะ",
+    "en": "Great work today. Next time, tilt your head a little more to the left.",
+}
+_FAKE_HINT = {"th": "เอียงศีรษะเพิ่มอีกนิด", "en": "Tilt your head a little more"}
 
 
 def _synthetic_pose(tilt_deg: float, w: int = 640, h: int = 480):
@@ -119,6 +132,7 @@ class FakeEngine:
         self._seen_keys: set[str] = set()
         self._last_metric_t = -1.0
         self.audio_sink = None
+        self.language = self.config.language
 
     # -- EngineHandle -----------------------------------------------------
 
@@ -181,6 +195,9 @@ class FakeEngine:
     def paused(self) -> bool:
         return self._paused_at is not None
 
+    def set_language(self, code: str) -> None:
+        self.language = check_language(code)
+
     def set_audio_sink(self, sink) -> None:
         """Same surface as PipelineEngine; the fake never speaks."""
         self.audio_sink = sink
@@ -233,7 +250,7 @@ class FakeEngine:
         violations = (
             ()
             if in_target or side is None
-            else (RuleViolation("head_lateral_tilt", 0.45, "เอียงศีรษะเพิ่มอีกนิด"),)
+            else (RuleViolation("head_lateral_tilt", 0.45, _FAKE_HINT[self.language]),)
         )
 
         waiting = self._phone_waiting()
@@ -285,6 +302,8 @@ class FakeEngine:
                 raw_tilt_deg=tilt + 1.2,
                 target_deg=target,
                 tolerance_deg=tol,
+                dead_zone_deg=5.0,
+                max_error_deg=25.0,
                 baseline_tilt_deg=1.2,
                 in_target=in_target,
                 violations=violations,
@@ -292,7 +311,7 @@ class FakeEngine:
                 in_target_ms=int(prog * self.config.routine.hold_s * 1000 * 0.85),
                 drift_count=set_index,
                 live_score=self._score(set_index),
-                live_components={"duration": 42, "precision": 24, "stability": 18},
+                live_multiplier=0.84 if in_target else 0.42,
                 set_scores=set_scores,
             ),
             llm=LLMStage(
@@ -301,10 +320,12 @@ class FakeEngine:
                 busy=False,
                 last_kind="live",
                 last_prompt="ผู้ใช้กำลังทำท่า ยืดคอด้านซ้าย (สถานะ: holding …)",
-                last_text=_FAKE_COACHING[(self._seq // 8) % len(_FAKE_COACHING)],
+                last_text=_FAKE_COACHING[self.language][(self._seq // 8) % 3],
                 last_latency_ms=1180.0,
             ),
-            voice=VoiceStage(engine="fake", speaking=False, clips=()),
+            voice=VoiceStage(
+                engine="fake", speaking=False, clips=(), language=self.language
+            ),
             routine=RoutineStage(
                 phase=phase,
                 set_index=set_index,
@@ -318,9 +339,7 @@ class FakeEngine:
                 t0=self._t0,
                 paused=self.paused,
                 summary_text=(
-                    "วันนี้ทำได้ดีมากค่ะ ครั้งหน้าลองเอียงศีรษะให้ค้างนิ่งขึ้นอีกนิด"
-                    if phase == "summary"
-                    else ""
+                    _FAKE_SUMMARY[self.language] if phase == "summary" else ""
                 ),
             ),
             last_event_seq=self._events.last_seq(),
@@ -376,26 +395,29 @@ class FakeEngine:
                 self._events.append(
                     EventKind.TTS_CUE,
                     STAGE_VOICE,
-                    CUE_PHRASES[f"start_{entry.side}"],
+                    CUES[self.language][f"start_{entry.side}"],
                     ts=ts,
                 )
                 mid = ts + entry.duration_s / 2.0
                 self._events.append(
-                    EventKind.TTS_SPEAK, STAGE_VOICE, _FAKE_COACHING[0], ts=mid
+                    EventKind.TTS_SPEAK,
+                    STAGE_VOICE,
+                    _FAKE_COACHING[self.language][0],
+                    ts=mid,
                 )
             elif entry.kind == "transition":
                 idx = entry.set_index or 0
                 self._events.append(
                     EventKind.SET_COMPLETE,
                     STAGE_SCORING,
-                    f"เซ็ตที่ {idx + 1} ได้ {self._score(idx)}/100",
+                    set_result_text(self.language, idx + 1, self._score(idx)),
                     data={"set_index": idx, "score": self._score(idx)},
                     ts=ts,
                 )
                 self._events.append(
                     EventKind.SWITCH_SIDES,
                     STAGE_ROUTINE,
-                    CUE_PHRASES[f"switch_{entry.side}"],
+                    CUES[self.language][f"switch_{entry.side}"],
                     ts=ts,
                 )
             elif entry.kind == "summary":
@@ -403,20 +425,20 @@ class FakeEngine:
                 self._events.append(
                     EventKind.SET_COMPLETE,
                     STAGE_SCORING,
-                    f"เซ็ตที่ {last + 1} ได้ {self._score(last)}/100",
+                    set_result_text(self.language, last + 1, self._score(last)),
                     data={"set_index": last, "score": self._score(last)},
                     ts=ts,
                 )
                 self._events.append(
                     EventKind.ROUTINE_COMPLETE,
                     STAGE_ROUTINE,
-                    CUE_PHRASES["done"],
+                    CUES[self.language]["done"],
                     ts=ts,
                 )
                 self._events.append(
                     EventKind.LLM_RESULT,
                     STAGE_LLM,
-                    "วันนี้ทำได้ดีมากค่ะ",
+                    _FAKE_SUMMARY[self.language],
                     data={"kind": "summary", "latency_ms": 1400},
                     ts=ts,
                 )

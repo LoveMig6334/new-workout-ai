@@ -22,7 +22,7 @@ def test_generate_accepts_hold_analysis():
     a = HoldAnalysis(
         exercise_name=ex.name,
         score=88,
-        components={"duration": 50, "precision": 25, "stability": 13},
+        mean_multiplier=0.8,
         violations=[],
         in_target_ms=20_000,
         drift_count=1,

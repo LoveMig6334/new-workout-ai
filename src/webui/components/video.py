@@ -82,14 +82,25 @@ def phone_caption(cam: CameraStage) -> str:
     if not cam.connected:
         if cam.client is None and cam.frame_seq == 0:
             return "waiting for the phone — scan the QR with the KlaiSen app"
-        return "phone stream lost — routine paused; reopen the app or check Wi-Fi/USB"
+        return (
+            "phone stream lost — routine paused; reopen the app, scan again "
+            "or check Wi-Fi/USB"
+        )
     head = f"phone · {cam.client or 'connected'} · {cam.frame_w}×{cam.frame_h} · {cam.fps:.0f} fps"
     link = link_summary(cam.link)
     return f"{head} · {link}" if link else head
 
 
+def needs_pairing(cam: CameraStage) -> bool:
+    """No phone on the line (never paired, disconnected or dropped): show the QR
+    instead of a frozen last frame."""
+    if cam.source != "phone" or cam.connected:
+        return False
+    return cam.client is None or cam.frame_seq == 0
+
+
 def phone_pairing_view(cam: CameraStage) -> None:
-    """QR + URLs, shown in place of the video until the phone streams."""
+    """QR + URLs, shown in place of the video while no phone is connected."""
     if not cam.pair_url:
         st.info("Starting the phone gateway…")
         return
@@ -126,8 +137,8 @@ def camera_panel(snapshot) -> None:
         "ok" if cam.connected else "warn",
         f"{cam.fps:.0f} fps",
     ):
-        if cam.source == "phone" and not cam.connected and cam.frame_seq == 0:
-            phone_pairing_view(cam)  # never streamed yet: show how to pair
+        if needs_pairing(cam):
+            phone_pairing_view(cam)
         elif cam.jpeg:
             st.image(jpeg_data_url(cam.jpeg), width="stretch")
         else:

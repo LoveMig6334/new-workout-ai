@@ -1,9 +1,14 @@
 package ai.klaisen.client.camera
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Size
+import android.view.Display
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -35,6 +40,8 @@ data class StreamSettings(
     val coachAudio: Boolean = true,
     /** Draw the server's skeleton + neck-stretch guide over the preview. */
     val showRig: Boolean = true,
+    /** Last coach language the server reported ("th" / "en"); shown until it reports again. */
+    val language: String = "th",
 )
 
 /**
@@ -64,8 +71,39 @@ class CameraController(private val context: Context) {
     }
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
+    private var preview: Preview? = null
+    private var cameraInfo: CameraInfo? = null
+    private val displays = context.getSystemService(DisplayManager::class.java)
 
-    /** Rotation PreviewView applies to the sensor image (portrait UI); set once bound. */
+    /**
+     * The UI is `userPortrait`: a phone standing upside down (USB cable out of
+     * the top) with the user rotation locked to 180° flips the display. That flip does not recreate the activity,
+     * so follow it here — re-aim the Preview and recompute [previewRotation] so
+     * the skeleton overlay keeps matching the (now upright) preview.
+     */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) applyDisplayRotation()
+        }
+    }
+
+    private fun displayRotation(): Int =
+        displays?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+
+    private fun applyDisplayRotation() {
+        val info = cameraInfo ?: return
+        val rotation = displayRotation()
+        preview?.targetRotation = rotation
+        val degrees = info.getSensorRotationDegrees(rotation)
+        if (degrees != previewRotation) {
+            previewRotation = degrees
+            android.util.Log.i("KlaiSen/camera", "display rotation=$rotation previewRotation=$degrees")
+        }
+    }
+
+    /** Rotation PreviewView applies to the sensor image (display rotation); set once bound. */
     @Volatile var previewRotation: Int = 90
         private set
 
@@ -109,9 +147,11 @@ class CameraController(private val context: Context) {
                 // CameraX's default 4:3 preview showed more than the 16:9 uplink).
                 val preview = Preview.Builder()
                     .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
+                    .setTargetRotation(displayRotation())
                     .build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
+                this.preview = preview
                 val imageAnalysis = ImageAnalysis.Builder()
                     .setResolutionSelector(selector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -128,10 +168,12 @@ class CameraController(private val context: Context) {
                 }
                 cameraProvider.unbindAll()
                 val bound = cameraProvider.bindToLifecycle(owner, camera, preview, imageAnalysis)
-                previewRotation = bound.cameraInfo.getSensorRotationDegrees(Surface.ROTATION_0)
+                cameraInfo = bound.cameraInfo
+                previewRotation = bound.cameraInfo.getSensorRotationDegrees(displayRotation())
                 boundFacing = settings.facing
                 android.util.Log.i("KlaiSen/camera", "bound ${settings.facing} previewRotation=$previewRotation")
                 orientation.enable()
+                displays?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
             } catch (e: Exception) {
                 onError("camera: ${e.message}")
             }
@@ -140,6 +182,9 @@ class CameraController(private val context: Context) {
 
     fun unbind() {
         orientation.disable()
+        displays?.unregisterDisplayListener(displayListener)
+        preview = null
+        cameraInfo = null
         analysis?.clearAnalyzer()
         analysis = null
         provider?.unbindAll()

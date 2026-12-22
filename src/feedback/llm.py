@@ -25,6 +25,7 @@ Environment overrides (all optional):
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -38,12 +39,9 @@ from typing import Callable, Optional
 import numpy as np
 
 from analysis.types import HoldAnalysis, LiveSnapshot, RuleViolation
-from feedback.prompt_th import (
-    SYSTEM_TH_HOLD,
-    build_hold_summary_prompt,
-    build_live_prompt,
-    to_female_particles,
-)
+from feedback.languages import build_prompt, clean_reply, fallback_line, system_prompt
+
+log = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8001/v1"
 DEFAULT_MODEL_ID = "qwen3.5-9b-mtplx-speed"
@@ -249,19 +247,13 @@ class ThaiCoachLLM:
 
     @staticmethod
     def build_messages(payload, exercise=None) -> list[dict]:
-        if isinstance(payload, HoldAnalysis):
-            if exercise is None:
-                raise ValueError("exercise= required for HoldAnalysis")
-            user = build_hold_summary_prompt(payload, exercise)
-        elif isinstance(payload, LiveSnapshot):
-            if exercise is None:
-                raise ValueError("exercise= required for LiveSnapshot")
-            user = build_live_prompt(payload, exercise)
-        else:
+        if not isinstance(payload, (HoldAnalysis, LiveSnapshot)):
             raise TypeError(f"Unsupported payload type: {type(payload).__name__}")
+        if exercise is None:
+            raise ValueError(f"exercise= required for {type(payload).__name__}")
         return [
-            {"role": "system", "content": SYSTEM_TH_HOLD},
-            {"role": "user", "content": user},
+            {"role": "system", "content": system_prompt(payload)},
+            {"role": "user", "content": build_prompt(payload, exercise)},
         ]
 
     def build_request(self, payload, max_tokens: int = 160, exercise=None) -> dict:
@@ -270,6 +262,8 @@ class ThaiCoachLLM:
             "messages": self.build_messages(payload, exercise),
             "max_tokens": max_tokens,
             "stream": False,
+            # Rewording only; at the default the 9B misspells words now and then.
+            "temperature": 0.1,
             # Qwen3.5 thinking would eat the whole budget — see module docstring.
             "enable_thinking": False,
         }
@@ -283,7 +277,11 @@ class ThaiCoachLLM:
     ) -> str:
         body = self.build_request(payload, max_tokens=max_tokens, exercise=exercise)
         response = self._post(f"{self.url}/chat/completions", body, self._timeout)
-        return to_female_particles(_message_text(response))
+        text, problem = clean_reply(_message_text(response), payload, exercise)
+        if problem is None:
+            return text
+        log.info("coach line rejected (%s): %s", problem, text)
+        return fallback_line(payload, exercise)
 
     def warmup(self):
         """One short request at app start: proves the endpoint answers and
@@ -293,7 +291,7 @@ class ThaiCoachLLM:
         dummy = HoldAnalysis(
             exercise_name="warmup",
             score=50,
-            components={"duration": 25, "precision": 15, "stability": 10},
+            mean_multiplier=0.5,
             violations=[RuleViolation("head_lateral_tilt", 0.5, "เอียงคอเพิ่ม")],
             in_target_ms=0,
             drift_count=0,

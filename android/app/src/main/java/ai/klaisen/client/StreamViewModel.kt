@@ -12,6 +12,7 @@ import ai.klaisen.client.net.FrameHeader
 import ai.klaisen.client.net.HelloMessage
 import ai.klaisen.client.net.Hud
 import ai.klaisen.client.net.HudControl
+import ai.klaisen.client.net.Lang
 import ai.klaisen.client.net.LinkState
 import ai.klaisen.client.net.PairingUrl
 import ai.klaisen.client.net.PoseMessage
@@ -35,6 +36,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -58,7 +61,7 @@ class StreamViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Raw size + rotation of the last uplinked frame (analyzer thread writes). */
     @Volatile private var frameGeometry: Triple<Int, Int, Int>? = null
-    val hud: StateFlow<Hud> = serverState.map(Hud::from)
+    val hud: StateFlow<Hud> = combine(serverState, settings) { state, s -> Hud.from(state, Lang.of(s.language) ?: Lang.TH) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, Hud.from(null))
 
     /** A short toast for set results / calibration, cleared after [CUE_MS]. */
@@ -69,16 +72,27 @@ class StreamViewModel(app: Application) : AndroidViewModel(app) {
     private val _screen = MutableStateFlow(Screen.CONNECT)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
 
+    /** Clean view: camera + skeleton + guide only, no text (screenshots). Not persisted. */
+    private val _clean = MutableStateFlow(false)
+    val clean: StateFlow<Boolean> = _clean.asStateFlow()
+    fun setClean(on: Boolean) { _clean.value = on }
+    fun toggleClean() { _clean.value = !_clean.value }
+
     private val _cameraError = MutableStateFlow<String?>(null)
     val cameraError: StateFlow<String?> = _cameraError.asStateFlow()
 
     init {
+        viewModelScope.launch { // remember the server's language for the next cold start
+            serverState.map { it?.language }.distinctUntilChanged().collect { wire ->
+                if (Lang.of(wire) != null) store.saveLanguage(wire!!)
+            }
+        }
         viewModelScope.launch {
             client.audio.collect { clip -> if (settings.value.coachAudio) voice.enqueue(clip) }
         }
         viewModelScope.launch {
             client.events.collect { ev ->
-                val text = cueFor(ev) ?: return@collect
+                val text = cueFor(ev, hud.value.lang.text) ?: return@collect
                 cueJob?.cancel()
                 _cue.value = text
                 cueJob = launch {
@@ -147,6 +161,9 @@ class StreamViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun control(c: HudControl) = control(c.action)
+
+    /** Ask the server to switch; the HUD follows when its next state says so. */
+    fun setLanguage(lang: Lang) = client.sendControl(ControlAction.LANGUAGE, lang.wire)
 
     fun saveSettings(s: StreamSettings) = viewModelScope.launch { store.save(s) }
 

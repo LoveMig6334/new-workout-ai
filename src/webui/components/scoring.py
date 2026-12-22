@@ -2,7 +2,8 @@
 
 This is the panel that makes the rule base legible: a gauge showing the measured
 head tilt against its tolerance band, the live violations with their Thai hints,
-and the 100-point budget broken into its three components.
+and the set score: 100x the time-weighted mean of the per-frame smoothstep
+multiplier (`analysis.rules_hold`), next to this frame's multiplier.
 """
 
 from __future__ import annotations
@@ -15,11 +16,6 @@ import streamlit as st
 from webui.components.stage_card import stage_card
 from webui.format import fmt_deg, severity_bar
 
-_BUDGET = (
-    ("duration", "ระยะเวลา", 50),
-    ("precision", "ความแม่นยำ", 30),
-    ("stability", "ความนิ่ง", 20),
-)
 _IN_BAND = "rgba(76, 201, 176, 0.45)"
 _NEAR_BAND = "rgba(240, 180, 60, 0.25)"
 
@@ -65,17 +61,11 @@ def tilt_gauge(
     return fig
 
 
-def score_rows(components: dict) -> list[tuple[str, int, int]]:
-    return [
-        (label, int(components.get(key, 0)), budget) for key, label, budget in _BUDGET
-    ]
-
-
-def budget_line(components: dict) -> str:
-    """The three-part budget on one line, e.g. `ระยะเวลา 42/50 · ความแม่นยำ 24/30 · …`."""
-    return " · ".join(
-        f"{label} {pts}/{budget}" for label, pts, budget in score_rows(components)
-    )
+def score_line(live_score: int, live_multiplier: float) -> str:
+    """Set score so far and this frame's multiplier, e.g.
+    `คะแนนเซ็ต 76/100 · ตัวคูณตอนนี้ ×0.84` (— when the frame isn't scored)."""
+    mult = "—" if math.isnan(live_multiplier) else f"×{live_multiplier:.2f}"
+    return f"คะแนนเซ็ต {int(live_score)}/100 · ตัวคูณตอนนี้ {mult}"
 
 
 def violations_line(violations) -> str:
@@ -128,7 +118,8 @@ def scoring_panel(snapshot, height: int = 220) -> None:
         with right:
             st.markdown(target_state_line(s.in_target, phase))
             st.progress(
-                min(1.0, s.live_score / 100), text=budget_line(s.live_components)
+                min(1.0, s.live_score / 100),
+                text=score_line(s.live_score, s.live_multiplier),
             )
             st.caption(
                 f"in-target {s.in_target_ms / 1000:.1f}s · drifts {s.drift_count} "

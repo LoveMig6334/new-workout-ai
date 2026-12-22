@@ -12,6 +12,23 @@ lateral axis = the body's own shoulder vector) the tip sits at the absolute
 angle `target + baseline` from the shoulder midpoint — so a nose on the tip
 measures exactly the target, and only the shoulders are needed to draw it.
 
+Accuracy grading (`guide_level`): the error is the baseline-relative measured
+tilt minus the target, the same quantity the scorer (`analysis.rules_hold`)
+turns into a smoothstep multiplier. Three bands, so the line says *how close*,
+not just pass/fail. When the engine publishes the curve bounds
+(`ScoringStage.dead_zone_deg` / `max_error_deg`) the bands follow the curve:
+
+    |error| <= dead_zone                      -> "good"  (green: scores x1.0)
+    |error| <= (dead_zone + max_error) / 2    -> "near"  (yellow: still >= x0.5)
+    otherwise / no measurement                -> "off"   (red: below x0.5)
+
+(neck stretch: 5° / 15°). Without them it falls back to the tolerance bands
+(`GOOD_FRACTION * tolerance` / `tolerance`). The yellow wedge the phone draws
+(`lo`/`hi`) and the green one (`good_lo`/`good_hi`) sit on the same edges.
+
+The pose message only grades the HOLD: during the countdown the guide is sent
+with `level: "neutral"` (drawn white) — it shows where to go, not a verdict.
+
 Pure (numpy only): no sockets, no OpenCV, no engine imports.
 """
 
@@ -29,8 +46,50 @@ from mobile.protocol import FrameHeader, _num
 NOSE, L_SHOULDER, R_SHOULDER = 0, 5, 6
 SCORE_THRESHOLD = 0.3
 GUIDE_PHASES = frozenset({"countdown", "hold"})
+GRADED_PHASES = frozenset({"hold"})
+NEUTRAL = "neutral"
 GUIDE_EXERCISE_PREFIX = "neck_stretch"
 _NO_NOSE_LENGTH = 0.9  # × shoulder width, when the nose is not confident
+GOOD_FRACTION = 0.5  # inner "on the line" band, as a fraction of the tolerance
+LEVELS = ("good", "near", "off")
+
+
+def _finite(v: Optional[float]) -> bool:
+    return v is not None and math.isfinite(v)
+
+
+def guide_bands(
+    tolerance_deg: Optional[float],
+    dead_zone_deg: Optional[float] = None,
+    max_error_deg: Optional[float] = None,
+) -> tuple[float, float]:
+    """(good, near) half-widths in degrees: the scoring curve's dead zone and
+    its x0.5 midpoint when both bounds are known, else the tolerance bands."""
+    if _finite(dead_zone_deg) and _finite(max_error_deg):
+        dz, emax = abs(dead_zone_deg), abs(max_error_deg)
+        return dz, (dz + emax) / 2.0
+    tol = abs(tolerance_deg) if _finite(tolerance_deg) else 0.0
+    return GOOD_FRACTION * tol, tol
+
+
+def guide_level(
+    measured_deg: Optional[float],
+    target_deg: Optional[float],
+    tolerance_deg: Optional[float],
+    dead_zone_deg: Optional[float] = None,
+    max_error_deg: Optional[float] = None,
+) -> str:
+    """ "good" | "near" | "off" for a baseline-relative measurement (see the
+    module docstring). Unmeasurable (NaN / missing) is "off", as in scoring."""
+    if not (_finite(measured_deg) and _finite(target_deg)):
+        return "off"
+    good, near = guide_bands(tolerance_deg, dead_zone_deg, max_error_deg)
+    err = abs(measured_deg - target_deg)
+    if err <= good:
+        return "good"
+    if err <= near:
+        return "near"
+    return "off"
 
 
 def upright_size(header: FrameHeader) -> tuple[int, int]:
@@ -60,10 +119,17 @@ def neck_guide(
     target_deg: Optional[float],
     baseline_deg: Optional[float],
     tolerance_deg: Optional[float],
+    measured_deg: Optional[float] = None,
+    dead_zone_deg: Optional[float] = None,
+    max_error_deg: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     """Target head line for the lateral neck stretch, in `kps`' pixel space:
-    `origin` (shoulder midpoint) → `tip` at the target tilt, plus `lo`/`hi` at
-    ± tolerance. None when the shoulders or the target are missing."""
+    `origin` (shoulder midpoint) → `tip` at the target tilt, `lo`/`hi` at the
+    "near" edge and `good_lo`/`good_hi` at the "good" edge (`guide_bands`). With a
+    (baseline-relative) `measured_deg` it also grades the pose: `level`,
+    signed `error_deg` (measured − target) and `current`, the head line the
+    measurement describes (same length as the target line). None when the
+    shoulders or the target are missing."""
     if target_deg is None or not math.isfinite(target_deg):
         return None
 
@@ -85,16 +151,9 @@ def neck_guide(
         length = float(np.linalg.norm(kps[NOSE] - origin))
     else:
         length = _NO_NOSE_LENGTH * float(np.linalg.norm(r_sh - l_sh))
-    base = target_deg + (
-        baseline_deg
-        if baseline_deg is not None and math.isfinite(baseline_deg)
-        else 0.0
-    )
-    tol = (
-        tolerance_deg
-        if tolerance_deg is not None and math.isfinite(tolerance_deg)
-        else 0.0
-    )
+    offset = baseline_deg if _finite(baseline_deg) else 0.0
+    base = target_deg + offset
+    good, near = guide_bands(tolerance_deg, dead_zone_deg, max_error_deg)
 
     def point(theta_deg: float) -> list[float]:
         # Inverse of head_lateral_tilt_2d: (lateral, up) = L·(sin θ, cos θ);
@@ -105,11 +164,19 @@ def neck_guide(
             float(origin[1] - length * math.cos(t)),
         ]
 
+    measured = measured_deg if _finite(measured_deg) else None
     return {
         "origin": [float(origin[0]), float(origin[1])],
         "tip": point(base),
-        "lo": point(base - tol),
-        "hi": point(base + tol),
+        "lo": point(base - near),
+        "hi": point(base + near),
+        "good_lo": point(base - good),
+        "good_hi": point(base + good),
+        "current": None if measured is None else point(measured + offset),
+        "level": guide_level(
+            measured, target_deg, tolerance_deg, dead_zone_deg, max_error_deg
+        ),
+        "error_deg": None if measured is None else float(measured - target_deg),
     }
 
 
@@ -141,19 +208,37 @@ def pose_message(snapshot: Any, header: Optional[FrameHeader]) -> Optional[dict]
     if snapshot.routine.phase in GUIDE_PHASES and (s.exercise_name or "").startswith(
         GUIDE_EXERCISE_PREFIX
     ):
-        g = neck_guide(kps, scores, s.target_deg, s.baseline_tilt_deg, s.tolerance_deg)
+        g = neck_guide(
+            kps,
+            scores,
+            s.target_deg,
+            s.baseline_tilt_deg,
+            s.tolerance_deg,
+            measured_deg=s.measured_deg,
+            dead_zone_deg=s.dead_zone_deg,
+            max_error_deg=s.max_error_deg,
+        )
         if g is not None:
-            pts = _norm_pts(
-                np.array([g["origin"], g["tip"], g["lo"], g["hi"]]), size, engine
+            names = ("origin", "tip", "lo", "hi", "good_lo", "good_hi")
+            pts = _norm_pts(np.array([g[k] for k in names]), size, engine)
+            guide = dict(zip(names, pts))
+            good, near = guide_bands(s.tolerance_deg, s.dead_zone_deg, s.max_error_deg)
+            guide["current"] = (
+                None
+                if g["current"] is None
+                else _norm_pts(np.array([g["current"]]), size, engine)[0]
             )
-            guide = {
-                "origin": pts[0],
-                "tip": pts[1],
-                "lo": pts[2],
-                "hi": pts[3],
-                "tolerance_deg": _num(s.tolerance_deg, 1),
-                "in_target": bool(s.in_target),
-            }
+            guide.update(
+                target_deg=_num(s.target_deg, 1),
+                tolerance_deg=_num(s.tolerance_deg, 1),
+                good_deg=_num(good, 1),
+                near_deg=_num(near, 1),
+                level=(
+                    g["level"] if snapshot.routine.phase in GRADED_PHASES else NEUTRAL
+                ),
+                error_deg=_num(g["error_deg"], 1),
+                in_target=bool(s.in_target),
+            )
 
     return {
         "t": "pose",

@@ -9,7 +9,7 @@ import pytest
 
 from engine.engine import EngineConfig, PipelineEngine, default_deps
 from engine.events import EventKind
-from tests.engine.test_engine import _deps, _FakeCapture, _fast_config
+from tests.engine.test_engine import _deps, _FakeCapture, _FakeLLM, _fast_config
 
 PAIR = "ws://10.0.0.2:8765/v1/stream?token=" + "t" * 32
 
@@ -26,6 +26,17 @@ class _FakePhoneCapture(_FakeCapture):
         if connected:
             self.phone.set()
         self.lost = threading.Event()
+        self.left = threading.Event()
+
+    def disconnect(self):
+        """The user taps Disconnect in the app."""
+        self.phone.clear()
+        self.left.set()
+
+    def take_departure(self):
+        left = self.left.is_set()
+        self.left.clear()
+        return left
 
     def wait_for_client(self, timeout, abort=None):
         return self.phone.wait(timeout)
@@ -212,4 +223,178 @@ def test_running_snapshot_carries_link_stats(tmp_path):
         assert cam.client == "Pixel 8" and cam.pair_url == PAIR
         assert cam.link["uplink_fps"] == 30.0 and cam.link["rtt_ms"] == 12.5
     finally:
+        engine.stop()
+
+
+# ── the user disconnects the phone: back to the pairing screen ─────────────────
+
+
+def _assert_pairing_screen(engine):
+    assert _wait(lambda: engine.snapshot().status == "loading")
+    snap = engine.snapshot()
+    cam = _step(snap, "camera")
+    assert cam.status == "loading" and "waiting for phone" in cam.detail
+    assert all(s.status in ("ok", "skipped") for s in snap.loading if s is not cam)
+    assert snap.camera.connected is False and snap.camera.client is None
+    assert snap.camera.pair_url == PAIR
+    assert snap.camera.frame_seq == 0 and snap.camera.jpeg is None
+    assert snap.pose.overlay_jpeg is None
+    assert snap.routine.t0 is None and snap.routine.paused is False
+    assert snap.scoring.set_scores == () and snap.llm.last_text == ""
+
+
+def test_disconnect_before_the_routine_shows_the_qr_and_pairs_again(tmp_path):
+    cap = _FakePhoneCapture()
+    engine = _phone_engine(tmp_path, cap)
+    engine.start()
+    try:
+        assert _wait(lambda: engine.snapshot().camera.frame_seq > 0)
+        session = engine.session().session_id
+        cap.disconnect()
+        _assert_pairing_screen(engine)
+        assert engine.session().session_id == session  # nothing was recorded
+        cap.phone.set()
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        assert _wait(lambda: engine.snapshot().camera.frame_seq > 0)
+    finally:
+        engine.stop()
+
+
+def test_disconnect_mid_hold_ends_the_session_and_the_next_one_is_clean(tmp_path):
+    cap = _FakePhoneCapture()
+    routine = replace(_fast_config(tmp_path).routine, hold_s=1.0)
+    engine = _phone_engine(tmp_path, cap, routine=routine)
+    engine.start()
+    try:
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        engine.set_language("en")
+        engine.begin_routine()
+        assert _wait(lambda: engine.snapshot().routine.phase == "hold")
+        engine.pause()
+        old, last_seq = engine.session(), engine.events_since(0)[-1].seq
+        cap.disconnect()
+        _assert_pairing_screen(engine)
+
+        new = engine.session()
+        assert new.session_id != old.session_id
+        assert (
+            old.metrics_path.exists() and "disconnected" in old.events_path.read_text()
+        )
+        assert not engine.metrics().rows()
+        assert engine.language == "en"  # a setting, not part of the session
+        # The cue clips stay replayable from the new session's folder.
+        assert engine.clips() and {c.kind for c in engine.clips()} == {"cue"}
+        assert all(c.resolve(new.audio_dir).exists() for c in engine.clips())
+
+        cap.phone.set()
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        time.sleep(0.1)
+        assert engine.snapshot().routine.phase == "setup"  # waits for ▶ again
+        engine.begin_routine()
+        assert _wait(lambda: engine.snapshot().status == "finished", timeout=10)
+        events = engine.events_since(0)
+        assert all(e.seq > last_seq for e in events)  # seq never goes back
+        assert [e.kind for e in events].count(EventKind.SET_COMPLETE.value) == 2
+        assert new.manifest_path.exists() and not old.manifest_path.exists()
+    finally:
+        engine.stop()
+
+
+def test_disconnect_after_the_results_shows_the_qr(tmp_path):
+    cap = _FakePhoneCapture()
+    engine = _phone_engine(tmp_path, cap)
+    engine.start()
+    try:
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        engine.begin_routine()
+        assert _wait(lambda: engine.snapshot().status == "finished", timeout=10)
+        time.sleep(0.3)
+        assert engine.snapshot().status == "finished"  # results stay up meanwhile
+        assert len(engine.snapshot().scoring.set_scores) == 2
+        old = engine.session()
+        cap.disconnect()
+        _assert_pairing_screen(engine)
+        assert old.manifest_path.exists()
+    finally:
+        engine.stop()
+
+
+def test_a_finished_routine_survives_a_blip_but_not_a_phone_that_is_gone(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("engine.engine._FINISHED_GONE_S", 0.8)
+    cap = _FakePhoneCapture()
+    engine = _phone_engine(tmp_path, cap)
+    engine.start()
+    try:
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        engine.begin_routine()
+        assert _wait(lambda: engine.snapshot().status == "finished", timeout=10)
+        cap.phone.clear()  # dropped, no goodbye
+        assert _wait(lambda: not engine.snapshot().camera.connected)
+        cap.phone.set()
+        assert _wait(lambda: engine.snapshot().camera.connected)
+        assert engine.snapshot().status == "finished"
+        cap.phone.clear()
+        _assert_pairing_screen(engine)
+    finally:
+        engine.stop()
+
+
+def test_disconnect_and_instant_reconnect_still_starts_a_new_session(tmp_path):
+    cap = _FakePhoneCapture()
+    engine = _phone_engine(tmp_path, cap)
+    engine.start()
+    try:
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        engine.begin_routine()
+        assert _wait(lambda: engine.snapshot().routine.phase == "hold")
+        old = engine.session().session_id
+        cap.left.set()  # left and came back between two frames
+        assert _wait(lambda: engine.session().session_id != old)
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        assert engine.snapshot().routine.t0 is None
+    finally:
+        engine.stop()
+
+
+def test_stop_on_the_pairing_screen_after_a_disconnect_is_prompt(tmp_path):
+    cap = _FakePhoneCapture()
+    engine = _phone_engine(tmp_path, cap)
+    engine.start()
+    assert _wait(lambda: engine.snapshot().status == "ready")
+    cap.disconnect()
+    _assert_pairing_screen(engine)
+    t0 = time.monotonic()
+    engine.stop()
+    assert time.monotonic() - t0 < 2.0
+    assert engine.snapshot().status == "stopped"
+
+
+def test_a_coach_reply_for_the_old_session_is_ignored(tmp_path):
+    release = threading.Event()
+
+    class _SlowLLM(_FakeLLM):
+        def generate(self, payload, **kwargs):
+            release.wait(5.0)
+            return "ดีมากค่ะ"
+
+    cap = _FakePhoneCapture()
+    cfg = replace(_fast_config(tmp_path), source="phone", live_first_delay_s=0.0)
+    deps = _deps(make_capture=lambda c: cap, make_llm=lambda: _SlowLLM())
+    engine = PipelineEngine(cfg, deps=deps)
+    engine.start()
+    try:
+        assert _wait(lambda: engine.snapshot().status == "ready")
+        engine.begin_routine()
+        assert _wait(lambda: engine.snapshot().llm.submits > 0)
+        cap.disconnect()
+        _assert_pairing_screen(engine)
+        release.set()
+        time.sleep(0.3)
+        assert engine.snapshot().llm.last_text == ""
+        kinds = [e.kind for e in engine.events_since(0)]
+        assert EventKind.LLM_RESULT.value not in kinds
+    finally:
+        release.set()
         engine.stop()

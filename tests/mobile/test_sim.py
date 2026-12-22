@@ -181,3 +181,14 @@ def test_preview_headless_saves_an_upright_snapshot(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "adb reverse tcp:%d tcp:%d" % (port, port) in out
     assert "uplink" in out
+
+
+def test_simulator_goodbye_reads_as_a_disconnect_and_a_plain_stop_does_not(gw):
+    for goodbye, expected in ((False, 0), (True, 1)):
+        PhoneSimulator(_url(gw), size=(64, 36), fps=60).run(
+            max_frames=2, goodbye=goodbye
+        )
+        deadline = time.monotonic() + 2
+        while gw.connected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert gw.departures == expected

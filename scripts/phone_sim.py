@@ -64,6 +64,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         choices=("start", "pause", "resume"),
         help="send this control once connected (e.g. start the routine)",
     )
+    p.add_argument(
+        "--goodbye",
+        action="store_true",
+        help="end like the app's Disconnect button (default: a lost connection)",
+    )
+    p.add_argument(
+        "--language", choices=("th", "en"), help="switch the coach's language first"
+    )
     p.add_argument("--quiet", action="store_true", help="no per-second stats")
     args = p.parse_args(argv)
     if args.source == "video" and args.video is None:
@@ -125,6 +133,8 @@ def main(argv=None) -> int:
 
     def on_connected(s: PhoneSimulator) -> None:
         print(f"[sim] connected to {args.url}")
+        if args.language:
+            s.send_control("language", args.language)
         if args.control:
             s.send_control(args.control)
             print(f"[sim] sent control: {args.control}")
@@ -132,7 +142,12 @@ def main(argv=None) -> int:
             threading.Thread(target=_report, args=(s, stop), daemon=True).start()
 
     try:
-        stats = sim.run(duration_s=args.duration, stop=stop, on_connected=on_connected)
+        stats = sim.run(
+            duration_s=args.duration,
+            stop=stop,
+            on_connected=on_connected,
+            goodbye=args.goodbye,
+        )
     except KeyboardInterrupt:
         stop.set()
         stats = sim.stats

@@ -103,6 +103,9 @@ class HudTest {
     @Test fun coachTextAndSummary() {
         assertEquals("ดีมากค่ะ", Hud.from(running.copy(phase = "hold", coachText = " ดีมากค่ะ ")).coachText)
         assertNull(Hud.from(running.copy(phase = "hold", coachText = "  ")).coachText)
+        // the finished side's advice must not stay up while switching sides
+        assertNull(Hud.from(running.copy(phase = "transition", coachText = "เอียงซ้ายอีกนิดนะคะ")).coachText)
+        assertNull(Hud.from(running.copy(phase = "countdown", coachText = "เอียงซ้ายอีกนิดนะคะ")).coachText)
         // stale text from a previous run is not shown before ▶ / after the end
         assertNull(Hud.from(StateMessage(status = "ready", phase = "setup", coachText = "เก่า")).coachText)
         assertNull(Hud.from(StateMessage(status = "finished", phase = "done", coachText = "เก่า")).coachText)
@@ -124,8 +127,8 @@ class HudTest {
 
     @Test fun cueOnlyForUserFacingEvents() {
         assertEquals("เซ็ตที่ 1 ได้ 82/100", cueFor(EventMessage(kind = "set_complete", message = "เซ็ตที่ 1 ได้ 82/100")))
-        assertEquals("ปรับเทียบไม่สำเร็จ — ใช้มุมสัมบูรณ์", cueFor(EventMessage(kind = "calibration_failed", message = "x")))
-        assertEquals("ปรับเทียบท่าตั้งต้นแล้ว", cueFor(EventMessage(kind = "calibrated", message = "x")))
+        assertEquals("จับท่าเริ่มต้นไม่ได้ ใช้ค่ามาตรฐานแทนนะคะ", cueFor(EventMessage(kind = "calibration_failed", message = "x")))
+        assertEquals("จับท่าเริ่มต้นได้แล้วค่ะ", cueFor(EventMessage(kind = "calibrated", message = "x")))
         assertNull(cueFor(EventMessage(kind = "countdown", message = "3")))
         assertNull(cueFor(EventMessage(kind = "phase_change", message = "hold")))
         assertNull(cueFor(EventMessage(kind = "set_complete", message = " ")))
@@ -159,5 +162,71 @@ class HudTest {
         l.onState(1_000, 101_000, 0)
         l.onState(1_000, 400_000, 0) // same frame echoed again in a later state
         assertEquals(100L, l.p50Ms())
+    }
+
+    // ── neck guide accuracy: green on the line, yellow in tolerance, red out ─
+
+    private fun guide(level: String?, err: Double? = null, target: Double? = -35.0, inTarget: Boolean = false) = Guide(
+        origin = listOf(0.5, 0.4), tip = listOf(0.4, 0.25), lo = listOf(0.42, 0.24), hi = listOf(0.38, 0.27),
+        level = level, errorDeg = err, targetDeg = target, toleranceDeg = 10.0, inTarget = inTarget,
+    )
+
+    @Test fun guideLevelFollowsTheServerGrade() {
+        assertEquals(GuideLevel.GOOD, GuideLevel.of(guide("good")))
+        assertEquals(GuideLevel.NEAR, GuideLevel.of(guide("near")))
+        assertEquals(GuideLevel.OFF, GuideLevel.of(guide("off", inTarget = true)))
+        // an older server without `level`: in-target or not
+        assertEquals(GuideLevel.GOOD, GuideLevel.of(guide(null, inTarget = true)))
+        assertEquals(GuideLevel.OFF, GuideLevel.of(guide(null)))
+        assertEquals(GuideLevel.OFF, GuideLevel.of(guide("weird")))
+        assertEquals(GuideLevel.NEUTRAL, GuideLevel.of(guide("neutral", inTarget = true)))
+    }
+
+    @Test fun guideHintSaysWhichWayAndHowFar() {
+        // left stretch, target −35°: measured −28° is 7° short; −41° is 6° past
+        assertEquals("เอียงอีก 7°", GuideLevel.hint(guide("near", err = 7.0)))
+        assertEquals("ผ่อนกลับ 6°", GuideLevel.hint(guide("near", err = -6.0)))
+        assertEquals("เอียงอีก 18°", GuideLevel.hint(guide("off", err = 18.0)))
+        // right stretch, target +35°: measured +22° is 13° short
+        assertEquals("เอียงอีก 13°", GuideLevel.hint(guide("off", err = -13.0, target = 35.0)))
+        assertEquals("ผ่อนกลับ 12°", GuideLevel.hint(guide("off", err = 12.0, target = 35.0)))
+        assertEquals("ตรงเป้า", GuideLevel.hint(guide("good", err = 3.0)))
+        assertNull(GuideLevel.hint(guide("off")))
+        assertNull(GuideLevel.hint(guide("neutral", err = 20.0))) // countdown: no verdict
+        assertNull(GuideLevel.hint(guide("near", err = 7.0, target = null)))
+    }
+
+    // ── coach language: the server's choice drives every word on screen ────
+
+    @Test fun englishHudFollowsTheServerLanguage() {
+        val en = running.copy(language = "en")
+        val hold = Hud.from(en.copy(phase = "hold", setIndex = 1, side = "right", measuredDeg = 30.0, targetDeg = 35.0))
+        assertEquals(Lang.EN, hold.lang)
+        assertTrue(hold.canSwitchLang)
+        assertEquals("Hold", hold.phaseLabel)
+        assertEquals("Set 2/4 · right", hold.setLabel)
+        assertEquals("30° · target 35°", hold.angleLabel)
+        assertEquals("⏸ Pause", hold.control!!.label(hold.lang.text))
+        assertEquals("Set 1/4 · next: right", Hud.from(en.copy(phase = "transition", nextSide = "right")).setLabel)
+        assertEquals("Ready — press ▶", Hud.from(StateMessage(status = "ready", language = "en")).phaseLabel)
+        assertEquals("Ease back 6°", GuideLevel.hint(guide("near", err = -6.0), EnglishText))
+        assertEquals("Tilt 7° more", GuideLevel.hint(guide("near", err = 7.0), EnglishText))
+        assertEquals("Starting pose captured", cueFor(EventMessage(kind = "calibrated"), EnglishText))
+    }
+
+    @Test fun lastKnownLanguageIsUsedUntilTheServerReports() {
+        assertEquals("Waiting for connection…", Hud.from(null, Lang.EN).phaseLabel)
+        assertEquals(Lang.TH, Hud.from(StateMessage(status = "ready", language = "th"), Lang.EN).lang)
+        // an older server sends no language: keep the text, hide the switch
+        val old = Hud.from(StateMessage(status = "ready"), Lang.EN)
+        assertEquals(Lang.EN, old.lang)
+        assertFalse(old.canSwitchLang)
+        assertNull(Lang.of("fr"))
+    }
+
+    @Test fun bothLanguagesCoverEveryPhaseAndHaveNoThaiInEnglish() {
+        assertEquals(ThaiText.phases.keys, EnglishText.phases.keys)
+        assertEquals(ThaiText.sides.keys, EnglishText.sides.keys)
+        assertTrue(EnglishText.phases.values.none { v -> v.any { it in '\u0E00'..'\u0E7F' } })
     }
 }

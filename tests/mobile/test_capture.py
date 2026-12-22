@@ -142,6 +142,8 @@ def test_stop_leaves_the_gateway_running(gw):
 
 
 class _ScriptedGateway:
+    departures = 0
+
     def __init__(self, frames):
         self.frames = list(frames)
         self.delivered = []
@@ -152,7 +154,7 @@ class _ScriptedGateway:
     def latest(self):
         return self.frames[0] if self.frames else None
 
-    def wait_frame(self, after, timeout):
+    def wait_frame(self, after, timeout, departures=None):
         newer = [f for f in self.frames if f.recv_seq > after]
         if newer:
             return newer[-1]
@@ -190,3 +192,31 @@ def test_build_capture_phone_returns_streamcapture_without_starting_a_server():
     assert isinstance(cap, StreamCapture)
     assert cap.reconnectable is True
     assert cap._gw is None  # nothing bound until start()
+
+
+def test_only_the_apps_goodbye_counts_as_leaving(gw, phone):
+    def wait_gone():
+        deadline = time.monotonic() + 2
+        while gw.connected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not gw.connected
+
+    cap = StreamCapture(gw)
+    cap.start()
+    _send(phone, _marked_landscape(), seq=1)
+    assert cap.take_departure() is False
+    phone.close()  # closed, but not by the Disconnect button
+    wait_gone()
+    assert cap.take_departure() is False
+
+    again = connect(f"ws://127.0.0.1:{gw.port}/v1/stream?token={TOKEN}", proxy=None)
+    again.send(json.dumps(hello_message("sim")))
+    _send(again, _marked_landscape(), seq=1)
+    assert cap.read_latest(timeout=1.0) is not None
+    again.close(1000, "bye")  # StreamClient.disconnect() in the Android app
+    wait_gone()
+    t0 = time.monotonic()
+    assert cap.read_latest(timeout=2.0) is None
+    assert time.monotonic() - t0 < 0.5  # noticed at once, not after the timeout
+    assert cap.take_departure() is True
+    assert cap.take_departure() is False  # reported once

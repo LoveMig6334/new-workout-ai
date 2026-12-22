@@ -33,7 +33,13 @@ AUDIO_KIND_CUE = 0
 AUDIO_KIND_COACH = 1
 FLAG_FRONT_CAMERA = 0x01
 VALID_ROTATIONS = (0, 90, 180, 270)
-CONTROL_ACTIONS = ("start", "pause", "resume")
+# How the app closes the socket when the user taps Disconnect
+# (`StreamClient.disconnect` in the Android client).
+GOODBYE = (1000, "bye")
+
+CONTROL_ACTIONS = ("start", "pause", "resume", "language")
+# What `{"t":"control","action":"language","language":…}` may ask for.
+LANGUAGES = ("th", "en")
 
 # magic(2s) version(B) type(B) seq(I) capture_ts_us(Q) width(H) height(H)
 # rotation(H) flags(B) reserved(B)  ->  24 bytes, little-endian, no padding.
@@ -232,6 +238,7 @@ class Hello:
 @dataclass(frozen=True)
 class Control:
     action: str
+    language: Optional[str] = None  # only with action "language"
 
 
 @dataclass(frozen=True)
@@ -279,7 +286,12 @@ def parse_client_message(text: str) -> ClientMessage:
         action = msg.get("action")
         if action not in CONTROL_ACTIONS:
             raise ProtocolError(f"control action must be one of {CONTROL_ACTIONS}")
-        return Control(action=action)
+        if action != "language":
+            return Control(action=action)
+        language = msg.get("language")
+        if language not in LANGUAGES:
+            raise ProtocolError(f"language must be one of {LANGUAGES}")
+        return Control(action=action, language=language)
     if kind == "ping":
         pid = msg.get("id")
         if not isinstance(pid, int) or isinstance(pid, bool):
@@ -300,10 +312,14 @@ def hello_message(device: str, *, app: str = "", camera: Optional[dict] = None) 
     }
 
 
-def control_message(action: str) -> dict:
+def control_message(action: str, language: Optional[str] = None) -> dict:
     if action not in CONTROL_ACTIONS:
         raise ProtocolError(f"control action must be one of {CONTROL_ACTIONS}")
-    return {"t": "control", "action": action}
+    if action != "language":
+        return {"t": "control", "action": action}
+    if language not in LANGUAGES:
+        raise ProtocolError(f"language must be one of {LANGUAGES}")
+    return {"t": "control", "action": action, "language": language}
 
 
 def ping_message(pid: int, ts_us: Optional[int] = None) -> dict:
@@ -376,13 +392,19 @@ def state_message(snapshot: Any, *, capture_ts_us: Optional[int] = None) -> dict
         "view": p.view,
         "view_ok": bool(p.view_ok),
         "exercise_th": s.exercise_th,
+        "language": snapshot.voice.language,  # the coach speaks and writes this
         "in_target": bool(s.in_target),
         "measured_deg": _num(s.measured_deg, 1),
         "target_deg": _num(s.target_deg, 1),
         "tolerance_deg": _num(s.tolerance_deg, 1),
         "live_score": int(s.live_score),
         "set_scores": list(s.set_scores),
-        "coach_text": snapshot.llm.last_text,
+        # A failed request is a presenter's problem, not something to coach with.
+        "coach_text": (
+            ""
+            if snapshot.llm.last_text.startswith("[LLM error")
+            else snapshot.llm.last_text
+        ),
         "summary_text": r.summary_text,
         "frame_seq": snapshot.camera.frame_seq,
         "capture_ts_us": capture_ts_us,

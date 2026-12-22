@@ -153,12 +153,17 @@ data class HelloMessage(
 )
 
 @Serializable
-data class ControlMessage(val t: String = "control", val action: String)
+data class ControlMessage(
+    val t: String = "control",
+    val action: String,
+    /** Only with action "language". */
+    val language: String? = null,
+)
 
 @Serializable
 data class PingMessage(val t: String = "ping", val id: Long, @SerialName("ts_us") val tsUs: Long)
 
-enum class ControlAction(val wire: String) { START("start"), PAUSE("pause"), RESUME("resume") }
+enum class ControlAction(val wire: String) { START("start"), PAUSE("pause"), RESUME("resume"), LANGUAGE("language") }
 
 // ── downlink JSON ──────────────────────────────────────────────────────────────
 
@@ -181,6 +186,8 @@ data class StateMessage(
     val view: String = "",
     @SerialName("view_ok") val viewOk: Boolean = false,
     @SerialName("exercise_th") val exerciseTh: String = "",
+    /** "th" / "en"; null from an older server. */
+    val language: String? = null,
     @SerialName("in_target") val inTarget: Boolean = false,
     @SerialName("measured_deg") val measuredDeg: Double? = null,
     @SerialName("target_deg") val targetDeg: Double? = null,
@@ -202,14 +209,27 @@ data class EventMessage(
     @SerialName("elapsed_s") val elapsedS: Double? = null,
 )
 
-/** Neck-stretch target line, in the same space as [PoseMessage.kps]. */
+/**
+ * Neck-stretch target line, in the same space as [PoseMessage.kps]: `lo`/`hi`
+ * bound the tolerance band, `goodLo`/`goodHi` the inner "on the line" band,
+ * `current` is the head line the engine measured. `level` grades it
+ * ("good" / "near" / "off" — `guide_level` in rig.py); the newer fields are
+ * optional so an older server still parses.
+ */
 @Serializable
 data class Guide(
     val origin: List<Double>,
     val tip: List<Double>,
     val lo: List<Double>,
     val hi: List<Double>,
+    @SerialName("good_lo") val goodLo: List<Double>? = null,
+    @SerialName("good_hi") val goodHi: List<Double>? = null,
+    val current: List<Double>? = null,
+    val level: String? = null,
+    @SerialName("error_deg") val errorDeg: Double? = null,
+    @SerialName("target_deg") val targetDeg: Double? = null,
     @SerialName("tolerance_deg") val toleranceDeg: Double? = null,
+    @SerialName("good_deg") val goodDeg: Double? = null,
     @SerialName("in_target") val inTarget: Boolean = false,
 )
 

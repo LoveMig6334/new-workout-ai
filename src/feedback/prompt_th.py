@@ -2,6 +2,7 @@ import re
 
 from analysis.types import HoldAnalysis, LiveSnapshot, RuleViolation
 from exercises.base import Exercise
+from feedback.coach_rules import fallback_line, live_instruction
 
 # The coach speaks with a young female voice (voices/coach.wav), so the text must
 # use female polite particles. Without this the model defaulted to a male coach
@@ -38,15 +39,22 @@ def build_live_prompt(snapshot: LiveSnapshot, exercise: Exercise) -> str:
         state=snapshot.state.value,
         progress_pct=int(round(snapshot.progress_ratio * 100)),
         violations=_format_violations(snapshot.current_violations),
+        instruction=live_instruction(snapshot, exercise),
     )
 
 
 def build_hold_summary_prompt(analysis: HoldAnalysis, exercise: Exercise) -> str:
     return exercise.prompt.summary.format(
-        exercise_th=exercise.display_th,
+        exercise_th=analysis.title_th or exercise.display_th,
         score=analysis.score,
-        duration=analysis.components.get("duration", 0),
-        precision=analysis.components.get("precision", 0),
-        stability=analysis.components.get("stability", 0),
+        measure_note=(
+            ""
+            if analysis.measurable
+            else f" (วัดได้เพียง {int(round(analysis.valid_ratio * 100))}% ของเวลา "
+            "คะแนนอาจคลาดเคลื่อน)"
+        ),
+        in_target_s=f"{analysis.in_target_ms / 1000:.1f}",
+        drift_count=analysis.drift_count,
         violations=_format_violations(analysis.violations),
+        draft=fallback_line(analysis, exercise),
     )

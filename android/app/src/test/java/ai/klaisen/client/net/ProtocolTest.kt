@@ -134,6 +134,22 @@ class ProtocolTest {
         assertNull(p.scores[1])
         assertEquals(listOf(0.38, 0.24), p.guide!!.tip)
         assertTrue(p.guide.inTarget)
+        assertNull(p.guide.level) // an older server: no grade fields
+        assertNull(p.guide.current)
+        val graded = ServerMessage.parse(
+            """{"t":"pose","seq":8,"space":"upright_norm","kps":[],"scores":[],
+            "guide":{"origin":[0.5,0.4],"tip":[0.38,0.24],"lo":[0.41,0.22],"hi":[0.36,0.27],
+                     "good_lo":[0.4,0.23],"good_hi":[0.37,0.25],"current":[0.45,0.22],
+                     "level":"near","error_deg":7.0,"target_deg":-35.0,
+                     "tolerance_deg":10.0,"good_deg":5.0,"in_target":true}}""",
+        ) as ServerMessage.Pose
+        val g = graded.pose.guide!!
+        assertEquals("near", g.level)
+        assertEquals(listOf(0.45, 0.22), g.current)
+        assertEquals(listOf(0.4, 0.23), g.goodLo)
+        assertEquals(7.0, g.errorDeg!!, 1e-9)
+        assertEquals(-35.0, g.targetDeg!!, 1e-9)
+        assertEquals(5.0, g.goodDeg!!, 1e-9)
         val noGuide = ServerMessage.parse("""{"t":"pose","seq":1,"space":"upright_norm","kps":[],"scores":[],"guide":null}""")
         assertNull((noGuide as ServerMessage.Pose).pose.guide)
     }
@@ -164,5 +180,16 @@ class ProtocolTest {
         assertEquals(listOf(90, 85), s.setScores)
         assertEquals("เอียงคออีกนิดค่ะ", s.coachText)
         assertTrue(s.viewOk && s.inTarget)
+    }
+
+    @Test fun languageControlCarriesTheLanguageAndOthersDoNot() {
+        fun wire(m: ControlMessage) = Protocol.json.encodeToString(ControlMessage.serializer(), m)
+        assertEquals(
+            """{"t":"control","action":"language","language":"en"}""",
+            wire(ControlMessage(action = ControlAction.LANGUAGE.wire, language = Lang.EN.wire)),
+        )
+        assertEquals("""{"t":"control","action":"start"}""", wire(ControlMessage(action = "start")))
+        val state = ServerMessage.parse("""{"t":"state","seq":1,"language":"en"}""") as ServerMessage.State
+        assertEquals("en", state.state.language)
     }
 }

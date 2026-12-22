@@ -358,3 +358,19 @@ def test_hello_audio_flag_defaults_off():
         parse_client_message(
             json.dumps({"t": "hello", "v": 1, "device": "P", "audio": "yes"})
         )
+
+
+def test_a_failed_llm_request_is_never_shown_on_the_phone():
+    snap = EngineSnapshot(llm=LLMStage(last_text="[LLM error: endpoint unreachable]"))
+    assert state_message(snap, capture_ts_us=None)["coach_text"] == ""
+
+
+def test_language_control_round_trip_and_state():
+    msg = control_message("language", "en")
+    assert parse_client_message(json.dumps(msg)) == Control("language", "en")
+    for bad in ({"action": "language"}, {"action": "language", "language": "fr"}):
+        with pytest.raises(ProtocolError):
+            parse_client_message(json.dumps({"t": "control", **bad}))
+    with pytest.raises(ProtocolError):
+        control_message("language", "fr")
+    assert state_message(EngineSnapshot())["language"] == "th"

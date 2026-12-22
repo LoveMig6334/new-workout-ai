@@ -267,6 +267,21 @@ target; **26/26 coach clips played on the phone, 0 on the Mac**.
 phone-side `rig/RigGeometry.kt` (quarter-turn analysis→preview, front mirror,
 FIT_CENTER) + `ui/RigOverlay.kt`; Preview now uses the analysis aspect ratio
 (CameraX's default 4:3 preview showed more than the 16:9 uplink).
+**Guide accuracy grading (2026-11-23):** the guide is graded, not just
+pass/fail. `rig.guide_level` compares the baseline-relative measured tilt with
+the target (±35°, tolerance 10° — the exercise's own `JointTarget`):
+|error| ≤ 5° (½ tolerance, `GOOD_FRACTION`) → `good`/green, ≤ 10° → `near`/
+yellow, otherwise or unmeasured → `off`/red. The pose message adds
+`good_lo`/`good_hi` (inner band), `current` (the measured head line),
+`level`, `error_deg`, `target_deg`, `good_deg` (all optional on the phone, so
+an older server still parses). The phone draws the yellow tolerance zone with
+the green band inside, a white dashed target line, the measured line + ring in
+the level colour and a "เอียงอีก N°" / "เกินมา N°" / "ตรงเป้า" pill. The
+whole-screen frame (`HudTone`) still follows the engine's in-target flag.
+Only the hold is graded: in the countdown the guide is `level: "neutral"` and
+drawn white with no hint. **Clean view** (long-press the stream screen, or
+`am start … --ez clean true`): camera + skeleton + guide only — no HUD text, no
+hint pill, system bars hidden — for screenshots (`fig/screenshot/clean/`).
 Bugs found on the device: a scripted cold start sent hello/flags from
 DataStore *defaults* (back camera, 960×540 — so `FLAG_FRONT_CAMERA` was 0 and
 the rig was un-mirrored); `connect()` now awaits the saved settings.

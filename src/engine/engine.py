@@ -16,6 +16,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional
@@ -24,7 +25,12 @@ import numpy as np
 
 from analysis.angles import L_HIP, L_SHOULDER, NOSE, R_HIP, R_SHOULDER
 from analysis.camera_view import classify_view
-from analysis.rules_hold import score_frame, score_hold
+from analysis.rules_hold import (
+    HoldAccumulator,
+    frame_multiplier,
+    score_frame,
+    score_hold,
+)
 from analysis.types import (
     HoldAnalysis,
     HoldState,
@@ -61,7 +67,7 @@ from engine.state import (
 )
 from engine.timeline import plan_timeline
 from exercises.neck_stretch import NeckStretchLeft, NeckStretchRight
-from feedback.prompt_th import build_hold_summary_prompt, build_live_prompt
+from feedback.languages import build_prompt, check_language, fallback_line, hint
 from feedback.worker import LLMWorker
 from routine import (
     EV_COUNTDOWN,
@@ -83,21 +89,82 @@ _LIFT_INTERVAL_S = 1.0 / 6.0
 _FRAME_PERIOD_S = 1.0 / 30.0
 _JPEG_INTERVAL_S = 1.0 / 30.0  # the camera panel polls at 30 Hz
 _CAMERA_INFO_INTERVAL_S = 0.5
+_WAITING_FOR_PHONE = "waiting for phone — scan the QR"
+# After a finished routine, a phone gone this long (app killed, Wi-Fi off) counts
+# as disconnected; a shorter gap keeps the results on screen.
+_FINISHED_GONE_S = 10.0
 _PHONE_WAIT_SLICE_S = 0.25
+_POSITION_NUDGE_S = 6.0  # seconds without a usable pose before a spoken hint
+_COUNT_MAX_DELAY_S = 0.5  # a countdown number this late is skipped
+_STEADY_WINDOW_S = 1.0  # coaching follows the median angle over this window
+_SUMMARY_LLM_WAIT_S = 4.0  # then the rule-based summary is spoken instead
 
 # Fixed Thai cue phrases, pre-synthesized at startup so they play instantly.
 CUE_PHRASES = {
     "count_3": "สาม",
     "count_2": "สอง",
     "count_1": "หนึ่ง",
-    "start_left": "เริ่มยืดคอไปทางซ้าย ค่อย ๆ เอียงศีรษะ",
-    "start_right": "เริ่มยืดคอไปทางขวา ค่อย ๆ เอียงศีรษะ",
-    "switch_left": "เปลี่ยนไปยืดด้านซ้าย",
-    "switch_right": "เปลี่ยนไปยืดด้านขวา",
-    "done": "เยี่ยมมาก ทำครบทุกเซ็ตแล้ว",
-    "face_camera": "กรุณาหันหน้าเข้าหากล้อง",
+    "get_ready": "นั่งตัวตรง มองกล้องนิ่ง ๆ นะคะ",
+    "step_back": "ถอยห่างกล้องอีกนิด ให้เห็นถึงเอวนะคะ",
+    "start_left": "ค่อย ๆ เอียงศีรษะไปทางซ้ายค่ะ",
+    "start_right": "ค่อย ๆ เอียงศีรษะไปทางขวาค่ะ",
+    "switch_left": "กลับมาตรงกลาง ต่อไปด้านซ้ายค่ะ",
+    "switch_right": "กลับมาตรงกลาง ต่อไปด้านขวาค่ะ",
+    "done": "เก่งมากค่ะ ครบทุกเซ็ตแล้ว",
+    "face_camera": "หันหน้าเข้าหากล้องนะคะ",
+    "language": "ใช้เสียงภาษาไทยนะคะ",  # spoken when the user picks this language
+}
+CUE_PHRASES_EN = {
+    "count_3": "Three",
+    "count_2": "Two",
+    "count_1": "One",
+    "get_ready": "Sit up straight and look at the camera.",
+    "step_back": "Move back until I can see your waist.",
+    "start_left": "Slowly tilt your head to the left.",
+    "start_right": "Slowly tilt your head to the right.",
+    "switch_left": "Head back up. Left side next.",
+    "switch_right": "Head back up. Right side next.",
+    "done": "Great job! All sets are done.",
+    "face_camera": "Please face the camera.",
+    "language": "English coaching is on.",
 }
 
+
+def _standard_lines(language: str) -> dict[str, str]:
+    """The coach's fixed lines (what the rules say when the LLM's wording is
+    rejected), cached like the cues so they play without a synthesis wait."""
+    lines: dict[str, str] = {}
+    for ex in (NeckStretchLeft, NeckStretchRight):
+        english = language == "en"
+        prompt = ex.prompt_en if english else ex.prompt
+        for joint in ex.target.joints:
+            more = f"{joint.detail_en}." if english else f"{joint.detail_th}นะคะ"
+            over = (
+                f"{joint.over_detail_en}." if english else f"{joint.over_detail_th}นะคะ"
+            )
+            lines[f"more_{ex.target.side}"] = more
+            lines["ease_back"] = over
+        for i, line in enumerate(prompt.good_lines):
+            lines[f"good_{i + 1}"] = line
+        lines["nearly_done"] = prompt.nearly_done_line
+    return lines
+
+
+CUE_PHRASES.update(_standard_lines("th"))
+CUE_PHRASES_EN.update(_standard_lines("en"))
+CUES = {"th": CUE_PHRASES, "en": CUE_PHRASES_EN}
+# Both languages are synthesized at startup, so switching is instant.
+ALL_CUES = {**CUE_PHRASES, **{f"en_{k}": v for k, v in CUE_PHRASES_EN.items()}}
+
+
+def set_result_text(language: str, number: int, score: int) -> str:
+    """The set-result toast on the phone (and the Log page line)."""
+    if language == "en":
+        return f"Set {number}: {score}/100"
+    return f"เซ็ตที่ {number} ได้ {score}/100"
+
+
+_SESSION_TITLE_TH = "ยืดคอด้านซ้ายและขวา"
 SUPPORTED_EXERCISES = ("neck_stretch",)
 SUPPORTED_SOURCES = ("webcam", "ip", "phone")
 
@@ -140,6 +207,7 @@ class EngineConfig:
     tts: str = "voxcpm"
     tts_timesteps: int = 10
     exercise_key: str = "neck_stretch"
+    language: str = "th"  # the coach's language at start; engine.set_language() later
     routine: RoutineConfig = field(default_factory=RoutineConfig)
     runs_dir: Path = Path("runs")
     # MotionBERT lift is off for the demo: it was visualization-only and
@@ -147,7 +215,10 @@ class EngineConfig:
     enable_3d: bool = False
     jpeg_max_width: int = 960
     jpeg_quality: int = 72
-    live_submit_interval_s: float = 2.5
+    # Coaching cadence inside a hold: the first line waits until the user has had
+    # time to move into the stretch, then there is one line per interval.
+    live_first_delay_s: float = 4.0
+    live_submit_interval_s: float = 5.5
     # Fixed cue clips persist here across launches (see TTSWorker.precache);
     # None disables the cache and re-synthesizes every cue on each start.
     tts_cue_cache_dir: Optional[Path] = Path("models/tts_cue_cache")
@@ -163,6 +234,7 @@ class EngineConfig:
             )
         if self.rotate not in (0, 90, 180, 270):
             raise ValueError(f"rotate must be 0, 90, 180 or 270, got {self.rotate}")
+        check_language(self.language)
         if self.exercise_key not in SUPPORTED_EXERCISES:
             raise ValueError(
                 f"exercise '{self.exercise_key}' is not implemented yet; "
@@ -293,6 +365,9 @@ class PipelineEngine:
         self._start_requested = False
         self._paused = False
         self._stopped = False
+        self._routine_started = False  # in this session
+        # Payloads submitted in this session; a reply to any other is stale.
+        self._payloads: list = []
         # Coach voice on the phone: set by whoever owns the gateway (duck-typed,
         # so src/engine never imports src/mobile). sink(audio, suffix, kind) ->
         # seconds if the phone took the clip, None to play it on the Mac.
@@ -317,7 +392,8 @@ class PipelineEngine:
         self._status = "idle"
         self._error: Optional[str] = None
         self._llm_stage = LLMStage()
-        self._voice_stage = VoiceStage(engine=config.tts)
+        self._language = config.language
+        self._voice_stage = VoiceStage(engine=config.tts, language=config.language)
         self._snap_seq = 0
         # Camera link state for snapshots. `_camera_info` caches the capture's
         # optional `status()` (phone source: pairing URLs + link stats), refreshed
@@ -368,6 +444,38 @@ class PipelineEngine:
             while thread.is_alive():
                 thread.join(1.0)
         self._teardown()
+
+    @property
+    def language(self) -> str:
+        return self._language
+
+    def set_language(self, code: str) -> None:
+        """Switch the coach's language, at any time and from any thread: the
+        next cue and the next coaching line use it. Idempotent."""
+        check_language(code)
+        with self._lock:
+            if code == self._language:
+                return
+            self._language = code
+            self._voice_stage = replace(self._voice_stage, language=code)
+            # The line on screen is in the old language.
+            self._llm_stage = replace(self._llm_stage, last_text="")
+            # Publish now: outside the frame loop (loading, finished) nothing
+            # else would, and the dashboard and phone would show the old choice.
+            self._snap_seq += 1
+            self._snapshot = replace(
+                self._snapshot,
+                voice=self._voice_stage,
+                llm=self._llm_stage,
+                seq=self._snap_seq,
+            )
+        self._events.append(EventKind.LANGUAGE_CHANGED, STAGE_VOICE, code)
+        if self._status == "ready" and self._tts_worker is not None:
+            self._play_cue("language")
+
+    def _play_cue(self, key: str, max_delay_s: Optional[float] = None) -> None:
+        prefix = "en_" if self._language == "en" else ""
+        self._tts_worker.play_cue(f"{prefix}{key}", max_delay_s=max_delay_s)
 
     def snapshot(self) -> EngineSnapshot:
         with self._lock:
@@ -424,7 +532,14 @@ class PipelineEngine:
         if not self._running:
             return  # stop() arrived during _load(); _aborted() already published
         try:
-            self._loop()
+            # One pass per phone: when the user disconnects it, go back to the
+            # pairing screen and wait for the next one. Other sources run once.
+            while self._loop():
+                self._reset_for_next_phone()
+                if not self._wait_for_phone():
+                    return  # stop() arrived while waiting
+                self._status = "ready"
+                self._publish_idle()
         except Exception as exc:  # pragma: no cover - environment dependent
             self._status = "error"
             self._error = str(exc)
@@ -455,7 +570,7 @@ class PipelineEngine:
             # The gateway is listening and the QR is on the camera panel; the
             # models load while the user pairs. `_wait_for_phone()` at the end
             # of `_load` is the gate (and flips this step to ok).
-            self._set_step("camera", "loading", "waiting for phone — scan the QR")
+            self._set_step("camera", "loading", _WAITING_FOR_PHONE)
             self._refresh_camera_info(force=True)
         else:
             self._set_step("camera", "ok", self.config.url or "device 0")
@@ -524,7 +639,7 @@ class PipelineEngine:
                 on_play=self._on_play,
             )
             hits = tts_worker.precache(
-                CUE_PHRASES, cache_dir=self.config.tts_cue_cache_dir
+                ALL_CUES, cache_dir=self.config.tts_cue_cache_dir
             )
             return tts_worker, hits
 
@@ -536,7 +651,7 @@ class PipelineEngine:
         self._set_step(
             "tts",
             "ok",
-            f"{self.config.tts} · {cue_hits}/{len(CUE_PHRASES)} cues from cache",
+            f"{self.config.tts} · {cue_hits}/{len(ALL_CUES)} cues from cache",
         )
 
         # Move everything allocated so far (the VoxCPM / MotionBERT parameter
@@ -551,7 +666,9 @@ class PipelineEngine:
         gc.collect()
         gc.freeze()
 
-        if self._is_phone_source() and not self._wait_for_phone():
+        if self._is_phone_source() and not self._wait_for_phone(
+            self.config.phone_connect_timeout_s
+        ):
             return  # stop() arrived while waiting
 
         self._status = "ready"
@@ -608,17 +725,24 @@ class PipelineEngine:
             EventKind.CAMERA_CONNECTED, STAGE_CAMERA, f"phone · {device}"
         )
 
-    def _wait_for_phone(self) -> bool:
+    def _phone_left(self) -> bool:
+        """True once after the user disconnected the phone on purpose."""
+        take = getattr(self._cap, "take_departure", None)
+        return callable(take) and bool(take())
+
+    def _wait_for_phone(self, timeout: Optional[float] = None) -> bool:
         """Block (in short slices, so stop() stays prompt) until the phone has
         connected. False if stopped meanwhile; EngineStartupError on timeout."""
-        timeout = self.config.phone_connect_timeout_s
-        deadline = time.monotonic() + timeout
-        while not self._cap.wait_for_client(_PHONE_WAIT_SLICE_S):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            self._phone_left()  # one that left before pairing is old news
+            if self._cap.wait_for_client(_PHONE_WAIT_SLICE_S):
+                break
             if self._aborted():
                 return False
             self._refresh_camera_info()
             self._publish_idle()
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 msg = f"no phone connected within {timeout:.0f} s"
                 self._set_step("camera", "failed", msg)
                 self._publish_idle()
@@ -629,7 +753,81 @@ class PipelineEngine:
             self._on_phone_connected()
         return True
 
+    def _wait_until_phone_leaves(self) -> bool:
+        """Keep a finished routine's results up until its phone is gone. False
+        when the engine is stopped, or the source is not a phone."""
+        if not self._is_phone_source():
+            return False
+        gone_since: Optional[float] = None
+        while self._running:
+            if self._phone_left():
+                return True
+            here = self._cap.wait_for_client(_PHONE_WAIT_SLICE_S)
+            if here != self._camera_connected:
+                self._camera_connected = here
+                self._refresh_camera_info(force=True)
+                self._publish_idle()
+            if here:
+                gone_since = None
+                time.sleep(_PHONE_WAIT_SLICE_S)
+                continue
+            now = time.monotonic()
+            gone_since = gone_since or now
+            if now - gone_since > _FINISHED_GONE_S:
+                return True
+        return False
+
+    def _reset_for_next_phone(self) -> None:
+        """Back to the pairing screen: same models, empty session. The coach's
+        language is kept — it is a setting, not part of the session."""
+        self._events.append(EventKind.CAMERA_LOST, STAGE_CAMERA, "phone disconnected")
+        self._tts_worker.clear()
+        self._llm_worker.clear()
+        self._payloads = []
+        self._start_requested = False
+        self._paused = False
+        self._buf3d_obj = None
+        if self._routine_started:
+            self._routine_started = False
+            self._save_recordings()
+            self._session = self._session.next()
+            self._events.start_session(self._session.events_path)
+            self._metrics = MetricSeries()
+            self._archive = self._archive.for_new_session(self._session.audio_dir)
+        self._camera_connected = False
+        self._status = "loading"
+        self._set_step("camera", "loading", _WAITING_FOR_PHONE)
+        self._refresh_camera_info(force=True)
+        with self._lock:
+            self._llm_stage = LLMStage(model=self._llm_stage.model)
+            self._voice_stage = replace(
+                self._voice_stage, last_clip=None, clips=self._archive.clips()
+            )
+            self._snap_seq += 1
+            self._snapshot = EngineSnapshot(
+                status=self._status,
+                loading=tuple(self._load_steps),
+                camera=CameraStage(
+                    source=self.config.source,
+                    url=self.config.url,
+                    **self._camera_fields(),
+                ),
+                llm=self._llm_stage,
+                voice=self._voice_stage,
+                last_event_seq=self._events.last_seq(),
+                seq=self._snap_seq,
+            )
+
+    def _save_recordings(self) -> None:
+        try:
+            self._metrics.to_csv(self._session.metrics_path)
+            self._archive.write_index()
+        except Exception as exc:
+            log.warning("could not save the session's recordings: %s", exc)
+
     def _on_llm_result(self, payload, text: str, latency_ms: float) -> None:
+        if not any(p is payload for p in self._payloads):
+            return  # asked for by a session that is over
         kind = "summary" if isinstance(payload, HoldAnalysis) else "live"
         with self._lock:
             self._llm_stage = replace(
@@ -637,7 +835,13 @@ class PipelineEngine:
                 results=self._llm_stage.results + 1,
                 busy=False,
                 last_kind=kind,
-                last_text=text,
+                # A reply in the language the user just switched away from is
+                # logged but not shown (the loop does not speak it either).
+                last_text=(
+                    text
+                    if payload.language == self._language
+                    else self._llm_stage.last_text
+                ),
                 last_latency_ms=latency_ms,
             )
         self._events.append(
@@ -730,16 +934,14 @@ class PipelineEngine:
                     getattr(obj, method)()
                 except Exception:
                     pass
-        try:
-            self._metrics.to_csv(self._session.metrics_path)
-            self._archive.write_index()
-        except Exception:
-            pass
+        self._save_recordings()
         if self._status not in ("finished", "error"):
             self._status = "stopped"
             self._publish_idle()
 
-    def _loop(self) -> None:
+    def _loop(self) -> bool:
+        """Run one session, frame by frame. True when it ended because the phone
+        disconnected and the next one should be waited for."""
         cfg = self.config
         fsm = RoutineFSM(cfg.routine)
 
@@ -765,13 +967,13 @@ class PipelineEngine:
 
         last_frame_ts = time.monotonic()
         last_live_submit = 0.0
-        last_spoken = ""
         view_bad_since: Optional[float] = None
         view_nudge_ts = 0.0
         summary_submit_ts = 0.0
         spoke_summary = False
-        pre_summary_text = ""
+        summary_payload: Optional[HoldAnalysis] = None
         summary_text = ""
+        position_nudge_ts = 0.0
         t0: Optional[float] = None
         paused_total = 0.0  # wall-clock seconds spent paused so far
         pause_started: Optional[float] = None
@@ -782,6 +984,10 @@ class PipelineEngine:
         while self._running:
             read = self._cap.read_latest_with_ts(timeout=2.0)
             now = time.monotonic()
+            if self._phone_left():
+                if fsm.phase is RoutinePhase.SUMMARY:
+                    self._write_manifest(set_analyses, summary_text)
+                return True
             if read is None:
                 if not reconnectable:
                     self._events.append(
@@ -791,7 +997,7 @@ class PipelineEngine:
                     self._status = "error"
                     self._error = "camera stopped delivering frames"
                     self._publish_idle()
-                    return
+                    return False
                 # Phone dropped / froze: survivable. Pause the routine (if it is
                 # under way) and keep waiting for frames.
                 if not camera_lost:
@@ -886,6 +1092,7 @@ class PipelineEngine:
             violations: list[RuleViolation] = []
             measured_deg = float("nan")
             raw_tilt_deg = float("nan")
+            multiplier = float("nan")  # smoothstep score multiplier, this frame
             if view_ok:
                 # Measure on EVERY frame the view allows -- not only during
                 # HOLD -- so the angle panel tracks the head in real time from
@@ -905,18 +1112,32 @@ class PipelineEngine:
                     raw_tilt_deg = measured_deg + baseline.head_lateral_tilt_deg
                 if fsm.phase is RoutinePhase.HOLD and side is not None:
                     in_target, violations = score_frame(ex.target, measured)
+                    multiplier = frame_multiplier(ex.target, measured)
 
             if fsm.phase is RoutinePhase.POSITIONING and pose_ready:
                 calib_samples.append((kps, scores))
 
             if self._start_requested:
                 self._start_requested = False
+                self._routine_started = True
                 fsm.start(rnow)
                 self._status = "running"
                 self._events.set_origin(rnow)
                 self._events.append(
                     EventKind.SESSION_START, STAGE_ROUTINE, "routine started"
                 )
+                self._play_cue("get_ready")
+                position_nudge_ts = rnow
+
+            if fsm.phase is RoutinePhase.POSITIONING and not paused:
+                # Say what is wrong instead of waiting in silence.
+                if pose_ready:
+                    position_nudge_ts = max(
+                        position_nudge_ts, rnow - _POSITION_NUDGE_S / 2
+                    )
+                elif rnow - position_nudge_ts > _POSITION_NUDGE_S:
+                    self._play_cue("step_back" if view_ok else "face_camera")
+                    position_nudge_ts = rnow
 
             for ev in [] if paused else fsm.update(rnow, pose_ready, in_target):
                 if ev.kind == EV_POSITION_OK:
@@ -940,12 +1161,12 @@ class PipelineEngine:
                             EventKind.CALIBRATION_FAILED, STAGE_SCORING, str(exc)
                         )
                 elif ev.kind == EV_COUNTDOWN:
-                    self._tts_worker.play_cue(f"count_{ev.value}")
+                    self._play_cue(f"count_{ev.value}", max_delay_s=_COUNT_MAX_DELAY_S)
                     self._events.append(
                         EventKind.COUNTDOWN, STAGE_ROUTINE, str(ev.value)
                     )
                 elif ev.kind == EV_SET_STARTED:
-                    self._tts_worker.play_cue(f"start_{ev.value}")
+                    self._play_cue(f"start_{ev.value}")
                     self._events.append(
                         EventKind.SET_STARTED,
                         STAGE_ROUTINE,
@@ -953,6 +1174,8 @@ class PipelineEngine:
                         data={"side": ev.value, "set_index": fsm.set_index},
                     )
                     last_frame_ts = rnow
+                    with self._lock:  # the last line was about the other side
+                        self._llm_stage = replace(self._llm_stage, last_text="")
                     cur = {
                         "in_target_ms": 0,
                         "drift_count": 0,
@@ -960,57 +1183,68 @@ class PipelineEngine:
                             j.name: 0.0 for j in self._exercises[ev.value].target.joints
                         },
                         "was_in_target": False,
+                        "acc": HoldAccumulator(),
+                        "off_s": {},  # (joint, direction) -> seconds out of band
+                        "recent": deque(),  # (rnow, measured) for the steady angle
+                        "snap": None,  # the live request awaiting its reply
+                        "turn": 0,
                     }
-                    last_live_submit = 0.0
-                    last_spoken = self._llm_worker.latest() or ""
+                    last_live_submit = (
+                        rnow - cfg.live_submit_interval_s + cfg.live_first_delay_s
+                    )
                 elif ev.kind == EV_SET_COMPLETE and cur is not None:
                     done_side = fsm.config.order[ev.value]
                     ex = self._exercises[done_side]
                     analysis = score_hold(
                         ex.name,
-                        {
-                            "in_target_ms": cur["in_target_ms"],
-                            "drift_count": cur["drift_count"],
-                            "completed_ts": rnow,
-                        },
                         ex.target,
+                        cur["acc"],
+                        cur["in_target_ms"],
+                        cur["drift_count"],
                         cur["max_sev"],
+                        _main_directions(cur["off_s"]),
                     )
                     set_analyses.append(analysis)
                     self._events.append(
                         EventKind.SET_COMPLETE,
                         STAGE_SCORING,
-                        f"เซ็ตที่ {ev.value + 1} ได้ {analysis.score}/100",
+                        set_result_text(self._language, ev.value + 1, analysis.score),
                         data={
                             "set_index": ev.value,
                             "score": analysis.score,
                             "in_target_ms": analysis.in_target_ms,
                             "drift_count": analysis.drift_count,
+                            "mean_multiplier": round(analysis.mean_multiplier, 3),
+                            "valid_ratio": round(analysis.valid_ratio, 3),
+                            "measurable": analysis.measurable,
                         },
                     )
                     cur = None
                 elif ev.kind == EV_SWITCH_SIDES:
-                    self._tts_worker.play_cue(f"switch_{ev.value}")
+                    self._play_cue(f"switch_{ev.value}")
                     self._events.append(
                         EventKind.SWITCH_SIDES,
                         STAGE_ROUTINE,
-                        CUE_PHRASES[f"switch_{ev.value}"],
+                        CUES[self._language][f"switch_{ev.value}"],
                         data={"next_side": ev.value},
                     )
                 elif ev.kind == EV_ROUTINE_COMPLETE:
-                    self._tts_worker.play_cue("done")
+                    self._play_cue("done")
                     self._events.append(
-                        EventKind.ROUTINE_COMPLETE, STAGE_ROUTINE, CUE_PHRASES["done"]
+                        EventKind.ROUTINE_COMPLETE,
+                        STAGE_ROUTINE,
+                        CUES[self._language]["done"],
                     )
-                    agg = _aggregate(set_analyses, self._exercises["left"].name)
+                    agg = _aggregate(
+                        set_analyses, self._exercises["left"].name, self._language
+                    )
                     self._submit_llm(agg, self._exercises["left"], "summary")
                     summary_submit_ts = rnow
                     spoke_summary = False
-                    pre_summary_text = self._llm_worker.latest() or ""
+                    summary_payload = agg
                     summary_text = ""
 
             live_score = 0
-            live_components: dict = {}
             if fsm.phase is RoutinePhase.HOLD and cur is not None and not paused:
                 dt = rnow - last_frame_ts
                 if in_target:
@@ -1024,23 +1258,27 @@ class PipelineEngine:
                         data={"set_index": fsm.set_index},
                     )
                 cur["was_in_target"] = in_target
-                for v in violations:
-                    cur["max_sev"][v.name] = max(
-                        cur["max_sev"].get(v.name, 0.0), v.severity
-                    )
+                cur["acc"].add(dt, multiplier)
+                if cur["acc"].scoring:  # the move-into-pose grace isn't a fault
+                    for v in violations:
+                        cur["max_sev"][v.name] = max(
+                            cur["max_sev"].get(v.name, 0.0), v.severity
+                        )
+                        if v.direction:
+                            off = (v.name, v.direction)
+                            cur["off_s"][off] = cur["off_s"].get(off, 0.0) + dt
 
                 ex = self._exercises[side] if side else self._exercises["left"]
                 partial = score_hold(
                     ex.name,
-                    {
-                        "in_target_ms": cur["in_target_ms"],
-                        "drift_count": cur["drift_count"],
-                        "completed_ts": rnow,
-                    },
                     ex.target,
+                    cur["acc"],
+                    cur["in_target_ms"],
+                    cur["drift_count"],
                     cur["max_sev"],
+                    _main_directions(cur["off_s"]),
                 )
-                live_score, live_components = partial.score, partial.components
+                live_score = partial.score
                 if t0 is not None:
                     self._metrics.append(
                         rnow - t0,
@@ -1052,24 +1290,58 @@ class PipelineEngine:
                         live_score,
                     )
 
-                if (
-                    view_ok
-                    and side is not None
-                    and rnow - last_live_submit >= cfg.live_submit_interval_s
-                ):
-                    snap = LiveSnapshot(
-                        exercise_name=ex.name,
-                        state=HoldState.HOLDING if in_target else HoldState.DRIFTED,
-                        progress_ratio=min(1.0, fsm.hold_elapsed_s / fsm.config.hold_s),
-                        current_violations=violations,
+                # Coach on the median angle of the last second, not on one frame:
+                # at the edge of the band a single frame flips many times a
+                # second and the advice would flip with it.
+                recent = cur["recent"]
+                if not math.isnan(measured_deg):
+                    recent.append((rnow, measured_deg))
+                while recent and rnow - recent[0][0] > _STEADY_WINDOW_S:
+                    recent.popleft()
+                if recent and view_ok and side is not None:
+                    steady_ok, steady_violations = score_frame(
+                        ex.target,
+                        {
+                            ex.target.joints[0].name: float(
+                                np.median([m for _, m in recent])
+                            )
+                        },
                     )
-                    self._submit_llm(snap, ex, "live")
-                    last_live_submit = rnow
+                    if rnow - last_live_submit >= cfg.live_submit_interval_s:
+                        snap = LiveSnapshot(
+                            exercise_name=ex.name,
+                            state=(
+                                HoldState.HOLDING if steady_ok else HoldState.DRIFTED
+                            ),
+                            progress_ratio=min(
+                                1.0, fsm.hold_elapsed_s / fsm.config.hold_s
+                            ),
+                            current_violations=steady_violations,
+                            remaining_s=fsm.hold_remaining_s,
+                            turn=cur["turn"],
+                            language=self._language,
+                        )
+                        self._submit_llm(snap, ex, "live")
+                        cur["snap"] = snap
+                        last_live_submit = rnow
 
-                txt = self._llm_worker.latest()
-                if txt and txt != last_spoken and not txt.startswith("[LLM error"):
-                    self._tts_worker.submit_feedback(txt)  # TTS_SPEAK fires in _on_play
-                    last_spoken = txt
+                    snap = cur["snap"]
+                    txt = self._llm_worker.latest_for(snap) if snap else None
+                    if txt:
+                        cur["snap"] = None
+                        if snap.language == self._language and _directions(
+                            snap.current_violations
+                        ) == _directions(steady_violations):
+                            if txt.startswith("[LLM error"):
+                                txt = fallback_line(snap, ex)
+                            # TTS_SPEAK fires in _on_play. The line must end
+                            # before the hold does, or it delays the next cue.
+                            self._tts_worker.submit_feedback(
+                                txt, finish_by=now + fsm.hold_remaining_s
+                            )
+                            cur["turn"] += 1
+                        else:  # moved, or switched language, since; ask again shortly
+                            last_live_submit = rnow - cfg.live_submit_interval_s + 0.5
 
                 if not view_ok:
                     if view_bad_since is None:
@@ -1078,7 +1350,7 @@ class PipelineEngine:
                             EventKind.VIEW_INVALID, STAGE_POSE, f"view={view.value}"
                         )
                     elif rnow - view_bad_since > 3.0 and rnow - view_nudge_ts > 5.0:
-                        self._tts_worker.play_cue("face_camera")
+                        self._play_cue("face_camera")
                         view_nudge_ts = rnow
                 else:
                     if view_bad_since is not None:
@@ -1088,10 +1360,14 @@ class PipelineEngine:
             if (
                 fsm.phase is RoutinePhase.SUMMARY
                 and not spoke_summary
-                and rnow - summary_submit_ts > 1.0
+                and summary_payload is not None
             ):
-                t = self._llm_worker.latest()
-                if t and t != pre_summary_text and not t.startswith("[LLM error"):
+                t = self._llm_worker.latest_for(summary_payload)
+                if (t and t.startswith("[LLM error")) or (
+                    not t and rnow - summary_submit_ts > _SUMMARY_LLM_WAIT_S
+                ):
+                    t = fallback_line(summary_payload, self._exercises["left"])
+                if t:
                     summary_text = t
                     self._tts_worker.submit_feedback(t)  # TTS_SPEAK fires in _on_play
                     spoke_summary = True
@@ -1122,7 +1398,7 @@ class PipelineEngine:
                 baseline=baseline,
                 cur=cur,
                 live_score=live_score,
-                live_components=live_components,
+                live_multiplier=multiplier,
                 set_analyses=set_analyses,
                 summary_text=summary_text,
                 paused=paused,
@@ -1130,11 +1406,12 @@ class PipelineEngine:
 
             if fsm.phase is RoutinePhase.DONE:
                 self._finish(set_analyses, summary_text)
-                return
+                return self._wait_until_phone_leaves()
 
             elapsed = time.monotonic() - now
             if elapsed < _FRAME_PERIOD_S:
                 time.sleep(_FRAME_PERIOD_S - elapsed)
+        return False
 
     @property
     def _buf3d(self):
@@ -1156,11 +1433,7 @@ class PipelineEngine:
         )
 
     def _submit_llm(self, payload, exercise, kind: str) -> None:
-        prompt = (
-            build_hold_summary_prompt(payload, exercise)
-            if kind == "summary"
-            else build_live_prompt(payload, exercise)
-        )
+        prompt = build_prompt(payload, exercise)
         with self._lock:
             self._llm_stage = replace(
                 self._llm_stage,
@@ -1172,9 +1445,10 @@ class PipelineEngine:
         self._events.append(
             EventKind.LLM_SUBMIT, STAGE_LLM, kind, data={"prompt": prompt}
         )
+        self._payloads.append(payload)
         self._llm_worker.submit(payload, exercise=exercise)
 
-    def _finish(self, set_analyses, summary_text: str) -> None:
+    def _write_manifest(self, set_analyses, summary_text: str) -> None:
         scores = [a.score for a in set_analyses]
         overall = round(sum(scores) / len(scores)) if scores else 0
         self._session.write_manifest(
@@ -1189,8 +1463,10 @@ class PipelineEngine:
                 "summary_th": summary_text,
             }
         )
-        self._metrics.to_csv(self._session.metrics_path)
-        self._archive.write_index()
+
+    def _finish(self, set_analyses, summary_text: str) -> None:
+        self._write_manifest(set_analyses, summary_text)
+        self._save_recordings()
         self._status = "finished"
         self._publish_idle()
 
@@ -1292,16 +1568,21 @@ class PipelineEngine:
                     raw_tilt_deg=kw["raw_tilt_deg"],
                     target_deg=joint.target_deg,
                     tolerance_deg=joint.tolerance_deg,
+                    dead_zone_deg=joint.dead_zone,
+                    max_error_deg=joint.max_error,
                     baseline_tilt_deg=(
                         baseline.head_lateral_tilt_deg if baseline else None
                     ),
                     in_target=kw["in_target"],
-                    violations=tuple(kw["violations"]),
+                    violations=tuple(
+                        replace(v, detail_th=hint(v, ex, self._language))
+                        for v in kw["violations"]
+                    ),
                     set_index=fsm.set_index,
                     in_target_ms=int(cur.get("in_target_ms", 0)),
                     drift_count=int(cur.get("drift_count", 0)),
                     live_score=kw["live_score"],
-                    live_components=dict(kw["live_components"]),
+                    live_multiplier=kw["live_multiplier"],
                     set_scores=tuple(a.score for a in kw["set_analyses"]),
                 ),
                 llm=self._llm_stage,
@@ -1325,14 +1606,24 @@ class PipelineEngine:
             )
 
 
-def _aggregate(set_analyses: list[HoldAnalysis], exercise_name: str) -> HoldAnalysis:
-    """Mean component scores across sets, worst violation per joint. Moved here
-    from src/app.py unchanged."""
-    n = max(1, len(set_analyses))
-    comp = {
-        k: round(sum(a.components.get(k, 0) for a in set_analyses) / n)
-        for k in ("duration", "precision", "stability")
+def _directions(violations: list[RuleViolation]) -> set[tuple[str, str]]:
+    return {(v.name, v.direction) for v in violations}
+
+
+def _main_directions(off_s: dict[tuple[str, str], float]) -> dict[str, str]:
+    """Per joint, the direction it spent the most out-of-band time in."""
+    return {
+        name: direction
+        for (name, direction), _ in sorted(off_s.items(), key=lambda kv: kv[1])
     }
+
+
+def _aggregate(
+    set_analyses: list[HoldAnalysis], exercise_name: str, language: str = "th"
+) -> HoldAnalysis:
+    """Session result: the mean of the per-set smoothstep scores, the worst
+    violation per joint, and summed in-target time / drifts."""
+    n = max(1, len(set_analyses))
     worst: dict[str, RuleViolation] = {}
     for a in set_analyses:
         for v in a.violations:
@@ -1340,9 +1631,13 @@ def _aggregate(set_analyses: list[HoldAnalysis], exercise_name: str) -> HoldAnal
                 worst[v.name] = v
     return HoldAnalysis(
         exercise_name=exercise_name,
-        score=sum(comp.values()),
-        components=comp,
+        score=round(sum(a.score for a in set_analyses) / n),
         violations=list(worst.values()),
         in_target_ms=sum(a.in_target_ms for a in set_analyses),
         drift_count=sum(a.drift_count for a in set_analyses),
+        mean_multiplier=sum(a.mean_multiplier for a in set_analyses) / n,
+        valid_ratio=sum(a.valid_ratio for a in set_analyses) / n,
+        measurable=all(a.measurable for a in set_analyses),
+        title_th=_SESSION_TITLE_TH,
+        language=language,
     )

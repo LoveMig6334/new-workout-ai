@@ -81,12 +81,13 @@ def test_prompt_template_renders_summary_without_keyerror():
     rendered = ex.prompt.summary.format(
         exercise_th=ex.display_th,
         score=87,
-        duration=50,
-        precision=25,
-        stability=12,
+        measure_note="",
+        in_target_s="20.4",
+        drift_count=1,
         violations="(none)",
+        draft="ทำได้ดีมากค่ะ",
     )
-    assert "87" in rendered
+    assert "ทำได้ดีมากค่ะ" in rendered
 
 
 def test_prompt_template_renders_live_without_keyerror():
@@ -96,8 +97,9 @@ def test_prompt_template_renders_live_without_keyerror():
         state="holding",
         progress_pct=60,
         violations="(none)",
+        instruction="ค้างไว้นะคะ",
     )
-    assert "60" in rendered
+    assert "ค้างไว้นะคะ" in rendered
 
 
 def test_measure_sign_for_left_tilt_is_negative():
@@ -207,3 +209,12 @@ def test_right_measure_sign_for_right_tilt_is_positive():
 
 def test_left_hold_is_now_25s():
     assert NeckStretchLeft().target.hold_seconds == 25.0
+
+
+def test_neck_stretch_scoring_curve_bounds():
+    """Smoothstep curve: full credit within 5° of the target, zero at 25° off."""
+    from exercises.neck_stretch import NeckStretchLeft, NeckStretchRight
+
+    for ex in (NeckStretchLeft(), NeckStretchRight()):
+        j = ex.target.joints[0]
+        assert (j.dead_zone, j.max_error) == (5.0, 25.0)

@@ -39,8 +39,10 @@ class MainActivity : ComponentActivity() {
      * `adb shell am start -n ai.klaisen.client/.MainActivity --es pair_url ws://…`
      * connects straight away — used for scripted on-device checks. Ignored
      * unless the camera permission is already granted (the UI asks for it).
+     * `--ez clean true` starts in the clean view (no app text, no system bars).
      */
     private fun handlePairExtra(intent: Intent?) {
+        if (intent?.hasExtra(EXTRA_CLEAN) == true) vm.setClean(intent.getBooleanExtra(EXTRA_CLEAN, false))
         val url = intent?.getStringExtra(EXTRA_PAIR_URL) ?: return
         if (checkSelfPermission(android.Manifest.permission.CAMERA) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -51,5 +53,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_PAIR_URL = "pair_url"
+        const val EXTRA_CLEAN = "clean"
     }
 }

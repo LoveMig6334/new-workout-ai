@@ -148,9 +148,9 @@ class StreamClient(
         return true
     }
 
-    fun sendControl(action: ControlAction): Boolean {
+    fun sendControl(action: ControlAction, language: String? = null): Boolean {
         val ws = socket ?: return false
-        return ws.send(Protocol.json.encodeToString(ControlMessage.serializer(), ControlMessage(action = action.wire)))
+        return ws.send(Protocol.json.encodeToString(ControlMessage.serializer(), ControlMessage(action = action.wire, language = language)))
     }
 
     // ── internals ──────────────────────────────────────────────────────────

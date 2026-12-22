@@ -52,6 +52,7 @@ class StreamCapture:
         self._cached_seq = -1
         self._cached_img: Optional[np.ndarray] = None
         self._cached_ts = 0.0
+        self._departures_seen = 0
         self.decode_failures = 0
 
     # ── capture contract ───────────────────────────────────────────────────
@@ -62,6 +63,7 @@ class StreamCapture:
             self._gw = get_gateway(self._port)
         else:
             self._gw.start()
+        self._departures_seen = self._gw.departures
 
     def stop(self) -> None:
         """Release this capture. The gateway is deliberately left running: it is
@@ -78,14 +80,17 @@ class StreamCapture:
     ) -> Optional[tuple[np.ndarray, float]]:
         """(frame_copy, recv_ts) for the newest fresh frame, or None if no fresh
         frame arrives within `timeout`. `recv_ts` is this machine's monotonic
-        clock at receipt; it changes only when a new frame is decoded."""
+        clock at receipt; it changes only when a new frame is decoded. Returns
+        early (None) when the phone leaves on purpose — see `take_departure`."""
         gw = self._require_gateway()
         deadline = time.monotonic() + timeout
         frame = gw.latest()
         while True:
             if frame is None or time.monotonic() - frame.recv_ts > self._stale_after_s:
                 after = frame.recv_seq if frame is not None else 0
-                frame = gw.wait_frame(after, deadline - time.monotonic())
+                frame = gw.wait_frame(
+                    after, deadline - time.monotonic(), self._departures_seen
+                )
                 if frame is None:
                     return None
             img = self._decode(frame)
@@ -93,7 +98,9 @@ class StreamCapture:
                 gw.note_delivered(frame)
                 return img.copy(), self._cached_ts
             # Corrupt JPEG: skip it and wait for the next one within the budget.
-            frame = gw.wait_frame(frame.recv_seq, deadline - time.monotonic())
+            frame = gw.wait_frame(
+                frame.recv_seq, deadline - time.monotonic(), self._departures_seen
+            )
             if frame is None:
                 return None
 
@@ -107,6 +114,13 @@ class StreamCapture:
         self, timeout: float, abort: Optional[Callable[[], bool]] = None
     ) -> bool:
         return self._require_gateway().wait_for_client(timeout, abort)
+
+    def take_departure(self) -> bool:
+        """True once after the user tapped Disconnect on the phone (even if a
+        phone has connected again since). A lost connection does not count."""
+        count = self._require_gateway().departures
+        left, self._departures_seen = count != self._departures_seen, count
+        return left
 
     def status(self) -> dict:
         """Link + pairing info for `CameraStage` and the dashboard."""

@@ -61,6 +61,15 @@ class RigGeometryTest {
         assertPt(720f, 0f, p)
     }
 
+    @Test fun upsideDownPhoneKeepsTheRigUprightOnTheFlippedPreview() {
+        // Front camera (sensor 270) on a phone standing upside down: the uplink
+        // is rotation 90 and the sensorPortrait display is ROTATION_180, so the
+        // preview's sensor rotation is also 90 -> no turn, just the mirror.
+        val m = PreviewMapping.of(1280, 720, analysisRotation = 90, previewRotation = 90, mirror = true)
+        assertEquals(0, m.turnsCw)
+        assertPt(750f, 1000f, m.toView(Pt(0.25f, 0.5f), 1000f, 2000f))
+    }
+
     @Test fun missingPointsStayMissing() {
         val m = PreviewMapping.of(1280, 720, 90, 90, false)
         assertNull(m.toView(null, 100f, 100f))
